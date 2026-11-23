@@ -24,3 +24,21 @@ curl -i http://localhost:8080/health
 ```
 
 В Windows PowerShell используй `curl.exe`. Ожидаемый ответ — `200 OK` с телом `ok`.
+
+## Демо-видео
+
+Первое видео в каталоге — «Атланты» (60 секунд). Для воспроизведения укажи путь к своему экземпляру MP4 перед запуском сервера. Пример для PowerShell:
+
+```powershell
+$env:TIMECODE_VIDEO_FILE = 'C:\Videos\Атланты — 60 секунд — голос и музыка.mp4'
+go run ./cmd/timecode
+```
+
+Метаданные и подборка доступны при обычном запуске. Проверить их можно из другого терминала:
+
+```sh
+curl -i http://localhost:8080/videos/1
+curl -i "http://localhost:8080/videos/1/fragments?status=published"
+```
+
+При заданном пути URL `http://localhost:8080/videos/1/media` отдаёт MP4 для воспроизведения.
