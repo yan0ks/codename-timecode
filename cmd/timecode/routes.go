@@ -1,0 +1,75 @@
+package main
+
+import (
+	"context"
+	"net/http"
+	"os"
+	"time"
+
+	"github.com/yan0ks/codename-timecode/internal/auth"
+	"github.com/yan0ks/codename-timecode/internal/fragments"
+	"github.com/yan0ks/codename-timecode/internal/site"
+)
+
+const videoURL = "/videos/1/media"
+
+func newDemoCatalog(path string) (*fragments.Catalog, error) {
+	video := fragments.Video{
+		ID:              "1",
+		Title:           "Атланты",
+		URL:             videoURL,
+		DurationSeconds: 60,
+	}
+	return fragments.OpenCatalog([]fragments.Video{video}, []fragments.Fragment{
+		{
+			ID:           "1",
+			VideoID:      video.ID,
+			StartSeconds: 0,
+			EndSeconds:   10,
+			Title:        "Начало ролика",
+			Status:       fragments.StatusPublished,
+		},
+	}, path)
+}
+
+func newMux(videoFile string, catalog *fragments.Catalog, sessions *auth.Service) http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /health", health)
+	fragments.RegisterRoutes(mux, catalog)
+	sessions.RegisterRoutes(mux)
+	site.RegisterRoutes(mux)
+	mux.HandleFunc("GET "+videoURL, func(w http.ResponseWriter, r *http.Request) {
+		serveDemoVideo(w, r, videoFile)
+	})
+	handler := sessions.Middleware(mux)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("Referrer-Policy", "same-origin")
+		w.Header().Set("Content-Security-Policy", "default-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
+		ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+		defer cancel()
+		handler.ServeHTTP(w, r.WithContext(ctx))
+	})
+}
+
+func health(w http.ResponseWriter, _ *http.Request) {
+	w.Write([]byte("ok\n"))
+}
+
+func serveDemoVideo(w http.ResponseWriter, r *http.Request, path string) {
+	file, err := os.Open(path)
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	defer file.Close()
+
+	info, err := file.Stat()
+	if err != nil || !info.Mode().IsRegular() {
+		http.NotFound(w, r)
+		return
+	}
+
+	w.Header().Set("Content-Type", "video/mp4")
+	http.ServeContent(w, r, info.Name(), info.ModTime(), file)
+}

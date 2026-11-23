@@ -7,7 +7,7 @@ import (
 )
 
 func TestCatalogRoutes(t *testing.T) {
-	catalog := NewCatalog(
+	catalog, err := OpenCatalog(
 		[]Video{
 			{ID: "1", Title: "Demo", URL: "/videos/1/media", DurationSeconds: 60},
 			{ID: "2", Title: "Empty"},
@@ -18,7 +18,11 @@ func TestCatalogRoutes(t *testing.T) {
 			{ID: "earlier", VideoID: "1", StartSeconds: 10, EndSeconds: 15, Title: "Earlier", Status: "published"},
 			{ID: "other", VideoID: "3", StartSeconds: 0, EndSeconds: 5, Status: "published"},
 		},
+		"",
 	)
+	if err != nil {
+		t.Fatal(err)
+	}
 	mux := http.NewServeMux()
 	RegisterRoutes(mux, catalog)
 
@@ -38,7 +42,8 @@ func TestCatalogRoutes(t *testing.T) {
 		{"published only in order", "/videos/1/fragments?status=published", http.StatusOK, published},
 		{"empty list", "/videos/2/fragments?status=published", http.StatusOK, `[]`},
 		{"unknown video fragments", "/videos/99/fragments?status=published", http.StatusNotFound, `{"error":"Видео не найдено"}`},
-		{"unsupported status", "/videos/1/fragments?status=pending", http.StatusBadRequest, `{"error":"Допустимый статус: published"}`},
+		{"unsupported status", "/videos/1/fragments?status=unknown", http.StatusBadRequest, `{"error":"Допустимые статусы: published, pending, mine"}`},
+		{"guest queue", "/videos/1/fragments?status=pending", http.StatusUnauthorized, `{"error":"Войдите в аккаунт"}`},
 	}
 
 	for _, tc := range cases {
