@@ -14,12 +14,20 @@ type handler struct {
 	catalog *Catalog
 }
 
+type fragmentInput struct {
+	Start *int   `json:"start_seconds"`
+	End   *int   `json:"end_seconds"`
+	Title string `json:"title"`
+}
+
 func RegisterRoutes(mux *http.ServeMux, catalog *Catalog) {
 	h := handler{catalog: catalog}
 	mux.HandleFunc("GET /videos/{id}", h.getVideo)
 	mux.HandleFunc("GET /videos/{id}/fragments", h.listFragments)
 	mux.HandleFunc("POST /videos/{id}/fragments", h.submitFragment)
 	mux.HandleFunc("PATCH /fragments/{id}/review", h.reviewFragment)
+	mux.HandleFunc("PATCH /fragments/{id}", h.editFragment)
+	mux.HandleFunc("DELETE /fragments/{id}", h.withdrawFragment)
 }
 
 func (h handler) getVideo(w http.ResponseWriter, r *http.Request) {
@@ -50,17 +58,8 @@ func (h handler) submitFragment(w http.ResponseWriter, r *http.Request) {
 		writeError(w, errLoginRequired)
 		return
 	}
-	var input struct {
-		Start *int   `json:"start_seconds"`
-		End   *int   `json:"end_seconds"`
-		Title string `json:"title"`
-	}
-	if err := webapi.Decode(w, r, &input); err != nil {
-		webapi.Error(w, http.StatusBadRequest, err.Error())
-		return
-	}
-	if input.Start == nil || input.End == nil {
-		writeError(w, errInvalidBounds)
+	input, ok := readFragmentInput(w, r)
+	if !ok {
 		return
 	}
 	item, err := h.catalog.Submit(r.Context(), r.PathValue("id"), user, *input.Start, *input.End, input.Title)
@@ -94,6 +93,47 @@ func (h handler) reviewFragment(w http.ResponseWriter, r *http.Request) {
 	webapi.JSON(w, http.StatusOK, item)
 }
 
+func (h handler) editFragment(w http.ResponseWriter, r *http.Request) {
+	user, _ := auth.CurrentUser(r.Context())
+	if err := requireEditor(user); err != nil {
+		writeError(w, err)
+		return
+	}
+	input, ok := readFragmentInput(w, r)
+	if !ok {
+		return
+	}
+	item, err := h.catalog.EditPublished(r.Context(), r.PathValue("id"), user, *input.Start, *input.End, input.Title)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	item.AuthorID = ""
+	webapi.JSON(w, http.StatusOK, item)
+}
+
+func (h handler) withdrawFragment(w http.ResponseWriter, r *http.Request) {
+	user, _ := auth.CurrentUser(r.Context())
+	if err := h.catalog.WithdrawPublished(r.Context(), r.PathValue("id"), user); err != nil {
+		writeError(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func readFragmentInput(w http.ResponseWriter, r *http.Request) (fragmentInput, bool) {
+	var input fragmentInput
+	if err := webapi.Decode(w, r, &input); err != nil {
+		webapi.Error(w, http.StatusBadRequest, err.Error())
+		return fragmentInput{}, false
+	}
+	if input.Start == nil || input.End == nil {
+		writeError(w, errInvalidBounds)
+		return fragmentInput{}, false
+	}
+	return input, true
+}
+
 func writeError(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, errLoginRequired):
@@ -105,7 +145,7 @@ func writeError(w http.ResponseWriter, err error) {
 	case errors.Is(err, errInvalidStatus), errors.Is(err, errInvalidBounds),
 		errors.Is(err, errInvalidTitle), errors.Is(err, errInvalidDecision):
 		webapi.Error(w, http.StatusBadRequest, err.Error())
-	case errors.Is(err, errAlreadyReviewed), errors.Is(err, errOverlap):
+	case errors.Is(err, errAlreadyReviewed), errors.Is(err, errNotPublished), errors.Is(err, errOverlap):
 		webapi.Error(w, http.StatusConflict, err.Error())
 	case errors.Is(err, context.DeadlineExceeded), errors.Is(err, context.Canceled):
 		webapi.Error(w, http.StatusRequestTimeout, "Время ожидания истекло")

@@ -130,6 +130,51 @@ func TestConcurrentApprovals(t *testing.T) {
 	}
 }
 
+func TestCorrectPublishedFragment(t *testing.T) {
+	dataFile := filepath.Join(t.TempDir(), "fragments.json")
+	app := testApp(t, dataFile)
+	viewer := logIn(t, app, "viewer")
+	editor := logIn(t, app, "editor")
+	newFragment := request(app, "POST", "/videos/1/fragments", `{"start_seconds":10,"end_seconds":20,"title":"Первая версия"}`, viewer)
+	assertStatus(t, newFragment, 201)
+	var item fragments.Fragment
+	decode(t, newFragment, &item)
+	path := "/fragments/" + item.ID
+	edit := `{"start_seconds":10,"end_seconds":25,"title":" Исправленная версия "}`
+	assertStatus(t, request(app, "PATCH", path, edit, nil), 401)
+	assertStatus(t, request(app, "PATCH", path, edit, viewer), 403)
+	assertStatus(t, request(app, "DELETE", path, "", viewer), 403)
+	assertStatus(t, request(app, "PATCH", path, edit, editor), 409)
+	assertStatus(t, request(app, "PATCH", path+"/review", `{"decision":"approve"}`, editor), 200)
+
+	assertStatus(t, request(app, "PATCH", path, `{"start_seconds":9,"end_seconds":22,"title":"Пересечение"}`, editor), 409)
+	assertStatus(t, request(app, "PATCH", path, `{"start_seconds":10,"end_seconds":61,"title":"Выход за границы"}`, editor), 400)
+	assertStatus(t, request(app, "PATCH", path, `{"start_seconds":10,"end_seconds":25,"title":" "}`, editor), 400)
+	edited := request(app, "PATCH", path, edit, editor)
+	assertStatus(t, edited, 200)
+	var corrected fragments.Fragment
+	decode(t, edited, &corrected)
+	if corrected.ID != item.ID || corrected.Status != "published" || corrected.EndSeconds != 25 || corrected.Title != "Исправленная версия" {
+		t.Fatalf("unexpected corrected fragment: %+v", corrected)
+	}
+	assertStatus(t, request(app, "DELETE", path, "", nil), 401)
+	assertStatus(t, request(app, "DELETE", path, "", editor), 204)
+	assertStatus(t, request(app, "PATCH", path, edit, editor), 409)
+	assertStatus(t, request(app, "DELETE", "/fragments/unknown", "", editor), 404)
+
+	reopened := testApp(t, dataFile)
+	var published []fragments.Fragment
+	decode(t, request(reopened, "GET", "/videos/1/fragments?status=published", "", nil), &published)
+	if len(published) != 1 || published[0].ID != "1" {
+		t.Fatalf("withdrawn fragment stayed published: %+v", published)
+	}
+	var mine []fragments.Fragment
+	decode(t, request(reopened, "GET", "/videos/1/fragments?status=mine", "", viewer), &mine)
+	if len(mine) != 1 || mine[0].ID != item.ID || mine[0].Status != "withdrawn" || mine[0].Title != corrected.Title {
+		t.Fatalf("unexpected history after withdrawal: %+v", mine)
+	}
+}
+
 func testApp(t *testing.T, dataFile string) http.Handler {
 	t.Helper()
 	catalog, err := newDemoCatalog(dataFile)

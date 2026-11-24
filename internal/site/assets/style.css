@@ -85,6 +85,8 @@ h2 { margin-bottom: 0; font-size: 19px; letter-spacing: -.025em; }
 .primary:hover { background: #99f0d6; }
 .secondary, .icon-button { background: var(--raised); color: var(--text); border-color: var(--line); }
 .secondary:hover, .icon-button:hover { border-color: var(--muted); }
+.danger { background: #633436; color: #ffd8d5; border-color: #ac6261; }
+.danger:hover { background: #7a4748; }
 .icon-button { width: 36px; padding: 0; line-height: 1; font-size: 18px; }
 .compact { min-height: 32px; padding: 5px 8px; font-size: 12px; }
 .copy { color: var(--muted); background: transparent; }
@@ -96,6 +98,8 @@ dialog { width: min(420px, calc(100% - 28px)); max-height: calc(100% - 32px); pa
 dialog::backdrop { background: #070b12c9; }
 dialog form { display: grid; gap: 14px; }
 .dialog-heading { display: flex; gap: 10px; align-items: center; justify-content: space-between; }
+.dialog-copy { margin: 0; color: var(--muted); font-size: 14px; line-height: 1.5; overflow-wrap: anywhere; }
+.dialog-actions { display: flex; flex-wrap: wrap; justify-content: end; gap: 8px; }
 .fields { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
 label { display: grid; gap: 6px; min-width: 0; font-size: 13px; color: var(--muted); }
 input { width: 100%; min-width: 0; min-height: 42px; border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; background: var(--bg); color: var(--text); }

@@ -4,8 +4,10 @@ const loginForm = byId("login-form");
 const submitForm = byId("submit-form");
 const loginDialog = byId("login-dialog");
 const submitDialog = byId("submit-dialog");
+const withdrawForm = byId("withdraw-form");
+const withdrawDialog = byId("withdraw-dialog");
 const tabs = Array.from(document.querySelectorAll("[data-view]"));
-const statuses = {pending: "На рассмотрении", published: "Опубликован", rejected: "Отклонён"};
+const statuses = {pending: "На рассмотрении", published: "Опубликован", rejected: "Отклонён", withdrawn: "Снят с публикации"};
 const emptyTexts = {
   published: "В подборке пока нет фрагментов.",
   mine: "Здесь появятся твои заявки и решения редактора.",
@@ -69,6 +71,7 @@ function setUser(user) {
     state.lists.pending = [];
     state.view = "published";
     if (submitDialog.open) submitDialog.close();
+    if (withdrawDialog.open) withdrawDialog.close();
   }
   state.user = user;
   byId("identity").textContent = user?.role === "editor" ? "Редактор" : "Зритель";
@@ -191,6 +194,15 @@ function renderList() {
       const copy = button("Ссылка", "button copy compact", () => copyLink(item.start_seconds));
       copy.setAttribute("aria-label", "Скопировать ссылку на " + item.title);
       row.append(copy);
+      if (state.user?.role === "editor") {
+        const actions = document.createElement("div");
+        actions.className = "fragment-actions";
+        actions.append(
+          button("Редактировать", "button secondary compact", () => openFragmentForm(item)),
+          button("Снять с публикации", "button secondary compact", () => openWithdraw(item))
+        );
+        row.append(actions);
+      }
     } else {
       const actions = document.createElement("div");
       actions.className = "fragment-actions";
@@ -277,6 +289,34 @@ function openLogin() {
   loginDialog.showModal();
 }
 
+function openFragmentForm(item = null) {
+  if (!state.user) {
+    openLogin();
+    return;
+  }
+  if (!state.meta) return;
+  const total = state.meta.duration_seconds;
+  const start = item?.start_seconds ?? Math.min(Math.floor(video.currentTime), total - 1);
+  submitForm.reset();
+  submitForm.dataset.fragmentId = item?.id ?? "";
+  byId("submit-title").textContent = item ? "Редактировать фрагмент" : "Предложить фрагмент";
+  byId("submit-action").textContent = item ? "Сохранить изменения" : "Отправить редактору";
+  submitForm.elements.start_seconds.max = total - 1;
+  submitForm.elements.end_seconds.max = total;
+  submitForm.elements.start_seconds.value = start;
+  submitForm.elements.end_seconds.value = item?.end_seconds ?? Math.min(start + 10, total);
+  submitForm.elements.title.value = item?.title ?? "";
+  showFormError("submit-error");
+  submitDialog.showModal();
+}
+
+function openWithdraw(item) {
+  withdrawForm.dataset.fragmentId = item.id;
+  byId("withdraw-fragment").textContent = "«" + item.title + "»";
+  showFormError("withdraw-error");
+  withdrawDialog.showModal();
+}
+
 byId("login-open").addEventListener("click", openLogin);
 byId("fragment-search").addEventListener("input", renderList);
 byId("logout").addEventListener("click", async () => {
@@ -288,22 +328,7 @@ byId("logout").addEventListener("click", async () => {
     showMessage(error.message, true);
   }
 });
-byId("submit-open").addEventListener("click", () => {
-  if (!state.user) {
-    openLogin();
-    return;
-  }
-  if (!state.meta) return;
-  const total = state.meta.duration_seconds;
-  const start = Math.min(Math.floor(video.currentTime), total - 1);
-  submitForm.reset();
-  submitForm.elements.start_seconds.max = total - 1;
-  submitForm.elements.end_seconds.max = total;
-  submitForm.elements.start_seconds.value = start;
-  submitForm.elements.end_seconds.value = Math.min(start + 10, total);
-  showFormError("submit-error");
-  submitDialog.showModal();
-});
+byId("submit-open").addEventListener("click", () => openFragmentForm());
 for (const tab of tabs) {
   tab.addEventListener("click", () => {
     state.view = tab.dataset.view;
@@ -339,18 +364,42 @@ submitForm.addEventListener("submit", async (event) => {
   showFormError("submit-error");
   try {
     const input = Object.fromEntries(new FormData(submitForm));
-    await request("/videos/1/fragments", "POST", {
+    const id = submitForm.dataset.fragmentId;
+    const data = {
       start_seconds: Number(input.start_seconds),
       end_seconds: Number(input.end_seconds),
       title: input.title
-    });
+    };
+    if (id) await request("/fragments/" + encodeURIComponent(id), "PATCH", data);
+    else await request("/videos/1/fragments", "POST", data);
     submitDialog.close();
-    state.view = "mine";
-    renderList();
-    showMessage("Заявка отправлена редактору.");
+    if (!id && state.user) {
+      state.view = "mine";
+      renderList();
+    }
+    showMessage(id ? "Изменения сохранены." : "Заявка отправлена редактору.");
     await refreshQuietly(true);
   } catch (error) {
     showFormError("submit-error", error.message);
+  } finally {
+    submit.disabled = false;
+  }
+});
+
+withdrawForm.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const submit = event.submitter;
+  submit.disabled = true;
+  showFormError("withdraw-error");
+  const id = withdrawForm.dataset.fragmentId;
+  try {
+    await request("/fragments/" + encodeURIComponent(id), "DELETE");
+    withdrawDialog.close();
+    if (state.selected === id) state.selected = null;
+    showMessage("Фрагмент снят с публикации.");
+    await refreshQuietly(true);
+  } catch (error) {
+    showFormError("withdraw-error", error.message);
   } finally {
     submit.disabled = false;
   }

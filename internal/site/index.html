@@ -90,7 +90,22 @@
       </div>
       <label>Подпись <input name="title" maxlength="160" required placeholder="Что происходит в этом фрагменте"></label>
       <p class="message" id="submit-error" role="alert" hidden></p>
-      <button class="button primary wide" type="submit">Отправить редактору</button>
+      <button class="button primary wide" id="submit-action" type="submit">Отправить редактору</button>
+    </form>
+  </dialog>
+
+  <dialog id="withdraw-dialog" aria-labelledby="withdraw-title">
+    <form id="withdraw-form">
+      <div class="dialog-heading">
+        <h2 id="withdraw-title">Снять с публикации?</h2>
+        <button type="button" class="icon-button" data-close aria-label="Закрыть">×</button>
+      </div>
+      <p class="dialog-copy">Отрезок <strong id="withdraw-fragment"></strong> исчезнет из общей подборки. Заявка останется в истории автора.</p>
+      <p class="message" id="withdraw-error" role="alert" hidden></p>
+      <div class="dialog-actions">
+        <button class="button secondary" type="button" data-close>Отмена</button>
+        <button class="button danger" type="submit">Снять с публикации</button>
+      </div>
     </form>
   </dialog>
 </body>

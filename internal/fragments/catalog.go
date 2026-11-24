@@ -17,6 +17,7 @@ const (
 	StatusPending   = "pending"
 	StatusPublished = "published"
 	StatusRejected  = "rejected"
+	StatusWithdrawn = "withdrawn"
 	maxTitleLength  = 160
 )
 
@@ -30,6 +31,7 @@ var (
 	errInvalidStatus    = errors.New("Допустимые статусы: published, pending, mine")
 	errInvalidDecision  = errors.New("Допустимые решения: approve, reject")
 	errAlreadyReviewed  = errors.New("По заявке уже принято решение")
+	errNotPublished     = errors.New("Фрагмент уже не опубликован")
 	errOverlap          = errors.New("Фрагмент пересекается с опубликованным")
 )
 
@@ -118,16 +120,9 @@ func (c *Catalog) Submit(ctx context.Context, videoID string, user auth.Principa
 	if user.ID == "" {
 		return Fragment{}, errLoginRequired
 	}
-	video, exists := c.Video(videoID)
-	if !exists {
-		return Fragment{}, errVideoNotFound
-	}
-	if start < 0 || start >= end || end > video.DurationSeconds {
-		return Fragment{}, errInvalidBounds
-	}
-	title = strings.TrimSpace(title)
-	if title == "" || len([]rune(title)) > maxTitleLength {
-		return Fragment{}, errInvalidTitle
+	title, err := c.validateFragment(videoID, start, end, title)
+	if err != nil {
+		return Fragment{}, err
 	}
 
 	var id [16]byte
@@ -143,7 +138,7 @@ func (c *Catalog) Submit(ctx context.Context, videoID string, user auth.Principa
 		Status:       StatusPending,
 		AuthorID:     user.ID,
 	}
-	err := c.repo.update(ctx, func(items []Fragment) ([]Fragment, error) {
+	err = c.repo.update(ctx, func(items []Fragment) ([]Fragment, error) {
 		return append(items, created), nil
 	})
 	return created, err
@@ -156,32 +151,101 @@ func (c *Catalog) Review(ctx context.Context, id string, user auth.Principal, de
 	if decision != "approve" && decision != "reject" {
 		return Fragment{}, errInvalidDecision
 	}
+	return c.updateFragment(ctx, id, func(item Fragment, items []Fragment) (Fragment, error) {
+		if item.Status != StatusPending {
+			return Fragment{}, errAlreadyReviewed
+		}
+		if decision == "reject" {
+			item.Status = StatusRejected
+			return item, nil
+		}
+		if overlapsPublished(item, items) {
+			return Fragment{}, errOverlap
+		}
+		item.Status = StatusPublished
+		return item, nil
+	})
+}
+
+func (c *Catalog) EditPublished(ctx context.Context, id string, user auth.Principal, start, end int, title string) (Fragment, error) {
+	if err := requireEditor(user); err != nil {
+		return Fragment{}, err
+	}
+	return c.updateFragment(ctx, id, func(item Fragment, items []Fragment) (Fragment, error) {
+		if item.Status != StatusPublished {
+			return Fragment{}, errNotPublished
+		}
+		trimmedTitle, err := c.validateFragment(item.VideoID, start, end, title)
+		if err != nil {
+			return Fragment{}, err
+		}
+		item.StartSeconds, item.EndSeconds, item.Title = start, end, trimmedTitle
+		if overlapsPublished(item, items) {
+			return Fragment{}, errOverlap
+		}
+		return item, nil
+	})
+}
+
+func (c *Catalog) WithdrawPublished(ctx context.Context, id string, user auth.Principal) error {
+	if err := requireEditor(user); err != nil {
+		return err
+	}
+	_, err := c.updateFragment(ctx, id, func(item Fragment, _ []Fragment) (Fragment, error) {
+		if item.Status != StatusPublished {
+			return Fragment{}, errNotPublished
+		}
+		item.Status = StatusWithdrawn
+		return item, nil
+	})
+	return err
+}
+
+func (c *Catalog) updateFragment(ctx context.Context, id string, change func(Fragment, []Fragment) (Fragment, error)) (Fragment, error) {
 	var result Fragment
 	err := c.repo.update(ctx, func(items []Fragment) ([]Fragment, error) {
 		for i, item := range items {
-			if item.ID != id {
-				continue
-			}
-			if item.Status != StatusPending {
-				return nil, errAlreadyReviewed
-			}
-			item.Status = StatusRejected
-			if decision == "approve" {
-				for _, other := range items {
-					if other.VideoID == item.VideoID && other.Status == StatusPublished &&
-						item.StartSeconds < other.EndSeconds && other.StartSeconds < item.EndSeconds {
-						return nil, errOverlap
-					}
+			if item.ID == id {
+				updated, err := change(item, items)
+				if err != nil {
+					return nil, err
 				}
-				item.Status = StatusPublished
+				items[i] = updated
+				result = updated
+				return items, nil
 			}
-			items[i] = item
-			result = item
-			return items, nil
 		}
 		return nil, errFragmentNotFound
 	})
-	return result, err
+	if err != nil {
+		return Fragment{}, err
+	}
+	return result, nil
+}
+
+func (c *Catalog) validateFragment(videoID string, start, end int, title string) (string, error) {
+	video, exists := c.Video(videoID)
+	if !exists {
+		return "", errVideoNotFound
+	}
+	if start < 0 || start >= end || end > video.DurationSeconds {
+		return "", errInvalidBounds
+	}
+	title = strings.TrimSpace(title)
+	if title == "" || len([]rune(title)) > maxTitleLength {
+		return "", errInvalidTitle
+	}
+	return title, nil
+}
+
+func overlapsPublished(item Fragment, items []Fragment) bool {
+	for _, other := range items {
+		if other.ID != item.ID && other.VideoID == item.VideoID && other.Status == StatusPublished &&
+			item.StartSeconds < other.EndSeconds && other.StartSeconds < item.EndSeconds {
+			return true
+		}
+	}
+	return false
 }
 
 func requireEditor(user auth.Principal) error {
