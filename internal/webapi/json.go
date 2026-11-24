@@ -1,40 +1,102 @@
 package webapi
 
 import (
+	"bytes"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"io"
-	"log"
+	"log/slog"
 	"mime"
 	"net/http"
 )
 
-func Decode(w http.ResponseWriter, r *http.Request, target any) error {
+const requestIDHeader = "X-Request-ID"
+const maxJSONBytes = 8 * 1024
+
+type errorResponse struct {
+	Error errorDetails `json:"error"`
+}
+
+type errorDetails struct {
+	Code      string `json:"code"`
+	Message   string `json:"message"`
+	RequestID string `json:"request_id"`
+}
+
+func WithRequestID(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requestID(w)
+		next.ServeHTTP(w, r)
+	})
+}
+
+func Decode(w http.ResponseWriter, r *http.Request, target any) bool {
 	contentType, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
 	if err != nil || contentType != "application/json" {
-		return errors.New("Ожидается application/json")
+		Error(w, http.StatusUnsupportedMediaType, "unsupported_media_type", "Ожидается Content-Type: application/json")
+		return false
 	}
-	r.Body = http.MaxBytesReader(w, r.Body, 8*1024)
-	decoder := json.NewDecoder(r.Body)
+	r.Body = http.MaxBytesReader(w, r.Body, maxJSONBytes)
+	data, err := io.ReadAll(r.Body)
+	var limit *http.MaxBytesError
+	if errors.As(err, &limit) {
+		Error(w, http.StatusRequestEntityTooLarge, "body_too_large", "Тело запроса превышает 8 КиБ")
+		return false
+	}
+	if err != nil {
+		Error(w, http.StatusBadRequest, "invalid_json", "Не удалось прочитать тело запроса")
+		return false
+	}
+	data = bytes.TrimSpace(data)
+	if len(data) == 0 || data[0] != '{' {
+		Error(w, http.StatusBadRequest, "invalid_json", "Ожидается объект JSON")
+		return false
+	}
+	decoder := json.NewDecoder(bytes.NewReader(data))
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(target); err != nil {
-		return errors.New("Некорректный JSON")
+		Error(w, http.StatusBadRequest, "invalid_json", "Некорректный JSON: проверьте поля и их типы")
+		return false
 	}
 	if err := decoder.Decode(new(any)); err != io.EOF {
-		return errors.New("Ожидается один объект JSON")
+		Error(w, http.StatusBadRequest, "invalid_json", "Ожидается один объект JSON")
+		return false
 	}
-	return nil
+	return true
 }
 
 func JSON(w http.ResponseWriter, status int, body any) {
+	data, err := json.Marshal(body)
+	if err != nil {
+		slog.Error("encode JSON response", "request_id", requestID(w), "error", err)
+		w.Header().Del("Location")
+		Error(w, http.StatusInternalServerError, "internal_error", "Внутренняя ошибка сервиса")
+		return
+	}
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(status)
-	if err := json.NewEncoder(w).Encode(body); err != nil {
-		log.Printf("write JSON response: %v", err)
+	if _, err := w.Write(append(data, '\n')); err != nil {
+		slog.Error("write JSON response", "request_id", requestID(w), "error", err)
 	}
 }
 
-func Error(w http.ResponseWriter, status int, message string) {
-	JSON(w, status, map[string]string{"error": message})
+func Error(w http.ResponseWriter, status int, code, message string) {
+	JSON(w, status, errorResponse{Error: errorDetails{Code: code, Message: message, RequestID: requestID(w)}})
+}
+
+func InternalError(w http.ResponseWriter, r *http.Request, err error) {
+	slog.ErrorContext(r.Context(), "HTTP operation failed",
+		"request_id", requestID(w), "method", r.Method, "path", r.URL.Path, "error", err)
+	Error(w, http.StatusInternalServerError, "internal_error", "Внутренняя ошибка сервиса")
+}
+
+func requestID(w http.ResponseWriter) string {
+	if id := w.Header().Get(requestIDHeader); id != "" {
+		return id
+	}
+	id := rand.Text()
+	w.Header().Set(requestIDHeader, id)
+	return id
 }

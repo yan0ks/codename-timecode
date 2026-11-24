@@ -31,6 +31,8 @@ a { color: inherit; }
 .brand-mark::before { content: ""; position: absolute; inset: 8px 7px; border-inline: 3px solid var(--mint); border-radius: 4px; }
 .brand-mark::after { content: ""; position: absolute; top: 10px; left: 16px; border: 6px solid transparent; border-right: 0; border-left: 9px solid var(--text); }
 .account { display: flex; align-items: center; gap: 10px; }
+.api-link { color: var(--muted); padding: 7px 2px; font-size: 13px; text-underline-offset: 3px; }
+.api-link:hover { color: var(--text); }
 .role, .duration, .time, .count { font-variant-numeric: tabular-nums; }
 .role { color: var(--mint); font-size: 13px; }
 

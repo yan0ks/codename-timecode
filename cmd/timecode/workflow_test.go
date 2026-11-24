@@ -181,7 +181,11 @@ func testApp(t *testing.T, dataFile string) http.Handler {
 	if err != nil {
 		t.Fatal(err)
 	}
-	sessions, err := auth.New(filepath.Join(filepath.Dir(dataFile), "sessions.json"), "viewer-test-password", "editor-test-password", false)
+	var sessionFile string
+	if dataFile != "" {
+		sessionFile = filepath.Join(filepath.Dir(dataFile), "sessions.json")
+	}
+	sessions, err := auth.New(sessionFile, "viewer-test-password", "editor-test-password", false)
 	if err != nil {
 		t.Fatal(err)
 	}

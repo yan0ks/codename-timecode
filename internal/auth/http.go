@@ -2,7 +2,6 @@ package auth
 
 import (
 	"context"
-	"log"
 	"net/http"
 	"net/url"
 	"strings"
@@ -29,7 +28,7 @@ func (s *Service) RegisterRoutes(mux *http.ServeMux) {
 func (s *Service) Middleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet && r.Method != http.MethodHead && !sameOrigin(r, s.secure(r)) {
-			webapi.Error(w, http.StatusForbidden, "Запрос с другого сайта запрещён")
+			webapi.Error(w, http.StatusForbidden, "cross_origin_forbidden", "Запрос с другого сайта запрещён")
 			return
 		}
 		if user, exists := s.lookup(sessionToken(r)); exists {
@@ -44,26 +43,24 @@ func (s *Service) login(w http.ResponseWriter, r *http.Request) {
 		Login    string `json:"login"`
 		Password string `json:"password"`
 	}
-	if err := webapi.Decode(w, r, &credentials); err != nil {
-		webapi.Error(w, http.StatusBadRequest, err.Error())
+	if !webapi.Decode(w, r, &credentials) {
 		return
 	}
 	select {
 	case s.loginSlots <- struct{}{}:
 		defer func() { <-s.loginSlots }()
 	default:
-		webapi.Error(w, http.StatusTooManyRequests, "Слишком много попыток входа")
+		webapi.Error(w, http.StatusTooManyRequests, "too_many_attempts", "Слишком много попыток входа")
 		return
 	}
 	user, valid := s.authenticate(credentials.Login, credentials.Password)
 	if !valid {
-		webapi.Error(w, http.StatusUnauthorized, "Неверный логин или пароль")
+		webapi.Error(w, http.StatusUnauthorized, "invalid_credentials", "Неверный логин или пароль")
 		return
 	}
 	token, expires, err := s.issue(r.Context(), user, sessionToken(r))
 	if err != nil {
-		log.Printf("save session: %v", err)
-		webapi.Error(w, http.StatusInternalServerError, "Не удалось сохранить сессию")
+		webapi.InternalError(w, r, err)
 		return
 	}
 	http.SetCookie(w, s.cookie(r, token, expires, int(sessionTTL.Seconds())))
@@ -73,7 +70,7 @@ func (s *Service) login(w http.ResponseWriter, r *http.Request) {
 func (s *Service) me(w http.ResponseWriter, r *http.Request) {
 	user, exists := CurrentUser(r.Context())
 	if !exists {
-		webapi.Error(w, http.StatusUnauthorized, "Войдите в аккаунт")
+		webapi.Error(w, http.StatusUnauthorized, "login_required", "Войдите в аккаунт")
 		return
 	}
 	webapi.JSON(w, http.StatusOK, user)
@@ -81,8 +78,7 @@ func (s *Service) me(w http.ResponseWriter, r *http.Request) {
 
 func (s *Service) logout(w http.ResponseWriter, r *http.Request) {
 	if err := s.revoke(r.Context(), sessionToken(r)); err != nil {
-		log.Printf("revoke session: %v", err)
-		webapi.Error(w, http.StatusInternalServerError, "Не удалось завершить сессию")
+		webapi.InternalError(w, r, err)
 		return
 	}
 	http.SetCookie(w, s.cookie(r, "", time.Unix(1, 0), -1))

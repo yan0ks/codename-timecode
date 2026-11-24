@@ -35,12 +35,13 @@ async function request(path, method = "GET", payload) {
   }
   const res = await fetch(path, options);
   if (res.status === 204) return null;
-  const data = await res.json();
+  const data = await res.json().catch(() => null);
   if (!res.ok) {
-    const error = new Error(data.error || "Не удалось выполнить запрос.");
+    const error = new Error(data?.error?.message || "Не удалось выполнить запрос.");
     error.status = res.status;
     throw error;
   }
+  if (data === null) throw new Error("Сервер вернул ответ в неожиданном формате.");
   return data;
 }
 

@@ -22,17 +22,19 @@ const (
 )
 
 var (
-	errVideoNotFound    = errors.New("Видео не найдено")
-	errFragmentNotFound = errors.New("Заявка не найдена")
-	errLoginRequired    = errors.New("Войдите в аккаунт")
-	errEditorRequired   = errors.New("Действие доступно редактору")
-	errInvalidBounds    = errors.New("Укажите целые секунды: 0 ≤ начало < конец ≤ длительность видео")
-	errInvalidTitle     = errors.New("Подпись должна содержать от 1 до 160 символов")
-	errInvalidStatus    = errors.New("Допустимые статусы: published, pending, mine")
-	errInvalidDecision  = errors.New("Допустимые решения: approve, reject")
-	errAlreadyReviewed  = errors.New("По заявке уже принято решение")
-	errNotPublished     = errors.New("Фрагмент уже не опубликован")
-	errOverlap          = errors.New("Фрагмент пересекается с опубликованным")
+	errVideoNotFound     = errors.New("Видео не найдено")
+	errFragmentNotFound  = errors.New("Заявка не найдена")
+	errLoginRequired     = errors.New("Войдите в аккаунт")
+	errEditorRequired    = errors.New("Действие доступно редактору")
+	errFragmentForbidden = errors.New("Заявка доступна автору или редактору")
+	errInvalidBounds     = errors.New("Укажите целые секунды: 0 ≤ начало < конец ≤ длительность видео")
+	errInvalidTitle      = errors.New("Подпись должна содержать от 1 до 160 символов")
+	errInvalidStatus     = errors.New("Допустимые статусы: published, pending, mine")
+	errInvalidDecision   = errors.New("Допустимые решения: approve, reject")
+	errAlreadyReviewed   = errors.New("По заявке уже принято решение")
+	errNotPublished      = errors.New("Фрагмент уже не опубликован")
+	errOverlap           = errors.New("Фрагмент пересекается с опубликованным")
+	errEmptyPatch        = errors.New("Укажите хотя бы одно поле для изменения")
 )
 
 type Video struct {
@@ -76,6 +78,29 @@ func OpenCatalog(videos []Video, seed []Fragment, path string) (*Catalog, error)
 func (c *Catalog) Video(id string) (Video, bool) {
 	video, exists := c.videos[id]
 	return video, exists
+}
+
+func (c *Catalog) Fragment(ctx context.Context, id string, user auth.Principal) (Fragment, error) {
+	items, err := c.repo.snapshot(ctx)
+	if err != nil {
+		return Fragment{}, err
+	}
+	for _, item := range items {
+		if item.ID != id {
+			continue
+		}
+		if item.Status == StatusPublished {
+			return item, nil
+		}
+		if user.ID == "" {
+			return Fragment{}, errLoginRequired
+		}
+		if user.Role != auth.RoleEditor && user.ID != item.AuthorID {
+			return Fragment{}, errFragmentForbidden
+		}
+		return item, nil
+	}
+	return Fragment{}, errFragmentNotFound
 }
 
 func (c *Catalog) List(ctx context.Context, videoID, status string, user auth.Principal) ([]Fragment, error) {
@@ -167,19 +192,31 @@ func (c *Catalog) Review(ctx context.Context, id string, user auth.Principal, de
 	})
 }
 
-func (c *Catalog) EditPublished(ctx context.Context, id string, user auth.Principal, start, end int, title string) (Fragment, error) {
+func (c *Catalog) EditPublished(ctx context.Context, id string, user auth.Principal, start, end *int, title *string) (Fragment, error) {
 	if err := requireEditor(user); err != nil {
 		return Fragment{}, err
+	}
+	if start == nil && end == nil && title == nil {
+		return Fragment{}, errEmptyPatch
 	}
 	return c.updateFragment(ctx, id, func(item Fragment, items []Fragment) (Fragment, error) {
 		if item.Status != StatusPublished {
 			return Fragment{}, errNotPublished
 		}
-		trimmedTitle, err := c.validateFragment(item.VideoID, start, end, title)
+		if start != nil {
+			item.StartSeconds = *start
+		}
+		if end != nil {
+			item.EndSeconds = *end
+		}
+		if title != nil {
+			item.Title = *title
+		}
+		trimmedTitle, err := c.validateFragment(item.VideoID, item.StartSeconds, item.EndSeconds, item.Title)
 		if err != nil {
 			return Fragment{}, err
 		}
-		item.StartSeconds, item.EndSeconds, item.Title = start, end, trimmedTitle
+		item.Title = trimmedTitle
 		if overlapsPublished(item, items) {
 			return Fragment{}, errOverlap
 		}
