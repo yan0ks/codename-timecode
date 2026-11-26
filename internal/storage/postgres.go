@@ -3,15 +3,17 @@ package storage
 import (
 	"context"
 	"database/sql"
+	"errors"
 
-	_ "github.com/lib/pq"
+	"github.com/lib/pq"
 )
 
 func OpenPostgres(ctx context.Context, connection string) (*sql.DB, error) {
-	db, err := sql.Open("postgres", connection)
+	connector, err := pq.NewConnector(connection)
 	if err != nil {
-		return nil, err
+		return nil, errors.New("invalid PostgreSQL connection settings")
 	}
+	db := sql.OpenDB(connector)
 	db.SetMaxOpenConns(10)
 	if err := db.PingContext(ctx); err != nil {
 		db.Close()

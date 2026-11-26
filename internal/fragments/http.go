@@ -1,7 +1,6 @@
 package fragments
 
 import (
-	"context"
 	"errors"
 	"net/http"
 	"net/url"
@@ -172,8 +171,6 @@ func writeError(w http.ResponseWriter, r *http.Request, err error) {
 		status, code = http.StatusConflict, "not_published"
 	case errors.Is(err, errOverlap):
 		status, code = http.StatusConflict, "fragment_overlap"
-	case errors.Is(err, context.DeadlineExceeded), errors.Is(err, context.Canceled):
-		status, code, message = http.StatusServiceUnavailable, "operation_timeout", "Время ожидания операции истекло"
 	default:
 		webapi.InternalError(w, r, err)
 		return

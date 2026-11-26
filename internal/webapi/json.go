@@ -2,6 +2,7 @@ package webapi
 
 import (
 	"bytes"
+	"context"
 	"crypto/rand"
 	"encoding/json"
 	"errors"
@@ -87,6 +88,10 @@ func Error(w http.ResponseWriter, status int, code, message string) {
 }
 
 func InternalError(w http.ResponseWriter, r *http.Request, err error) {
+	if r.Context().Err() != nil || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
+		Error(w, http.StatusServiceUnavailable, "operation_timeout", "Время ожидания операции истекло")
+		return
+	}
 	slog.ErrorContext(r.Context(), "HTTP operation failed",
 		"request_id", requestID(w), "method", r.Method, "path", r.URL.Path, "error", err)
 	Error(w, http.StatusInternalServerError, "internal_error", "Внутренняя ошибка сервиса")
