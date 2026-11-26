@@ -121,3 +121,50 @@ func TestPostgresConcurrentModeration(t *testing.T) {
 		t.Fatalf("published fragments = %+v, error = %v", published, err)
 	}
 }
+
+func TestPostgresSessionAcrossInstances(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	dsn := postgresTestURL(t)
+	path := filepath.Join(t.TempDir(), "sessions.json")
+	legacy, err := auth.New(path, "viewer-test-password", "editor-test-password", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	catalog, err := newDemoCatalog("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacyCookie := logIn(t, newMux("", catalog, legacy), "editor")
+	firstDB := postgresTestDB(t, dsn)
+	first, err := auth.NewPostgres(ctx, firstDB, path, "viewer-test-password", "editor-test-password", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	secondDB := postgresTestDB(t, dsn)
+	second, err := auth.NewPostgres(ctx, secondDB, path, "viewer-test-password", "editor-test-password", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	appA, appB := newMux("", catalog, first), newMux("", catalog, second)
+	assertStatus(t, request(appB, "GET", "/me", "", legacyCookie), 200)
+	cookie := logIn(t, appA, "editor")
+	me := request(appB, "GET", "/me", "", cookie)
+	assertStatus(t, me, 200)
+	var user auth.Principal
+	decode(t, me, &user)
+	if user.Role != auth.RoleEditor || user.ID != "editor" {
+		t.Fatalf("session restored as %+v", user)
+	}
+	assertStatus(t, request(appB, "GET", "/videos/1/fragments?status=pending", "", cookie), 200)
+	var rawTokens int
+	if err := secondDB.QueryRowContext(ctx, `SELECT count(*) FROM sessions WHERE token_hash = $1`, cookie.Value).Scan(&rawTokens); err != nil || rawTokens != 0 {
+		t.Fatalf("stored raw tokens = %d, error = %v", rawTokens, err)
+	}
+	assertStatus(t, request(appB, "POST", "/logout", "", cookie), 204)
+	assertStatus(t, request(appA, "GET", "/me", "", cookie), 401)
+	if _, err := secondDB.ExecContext(ctx, `UPDATE sessions SET expires_at = now() - interval '1 second' WHERE user_id = 'editor'`); err != nil {
+		t.Fatal(err)
+	}
+	assertStatus(t, request(appA, "GET", "/me", "", legacyCookie), 401)
+}

@@ -44,7 +44,7 @@ func run(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("open fragments: %w", err)
 	}
-	sessions, err := auth.New(
+	sessions, err := openAuth(startup, db,
 		filepath.Join(dataDir, "sessions.json"),
 		os.Getenv("TIMECODE_VIEWER_PASSWORD"),
 		os.Getenv("TIMECODE_EDITOR_PASSWORD"),
@@ -76,6 +76,13 @@ func openDemoCatalog(ctx context.Context, db *sql.DB, path string) (*fragments.C
 		return newPostgresDemoCatalog(ctx, db, path)
 	}
 	return newDemoCatalog(path)
+}
+
+func openAuth(ctx context.Context, db *sql.DB, path, viewerPassword, editorPassword string, secureCookies bool) (*auth.Service, error) {
+	if db != nil {
+		return auth.NewPostgres(ctx, db, path, viewerPassword, editorPassword, secureCookies)
+	}
+	return auth.New(path, viewerPassword, editorPassword, secureCookies)
 }
 
 func serve(ctx context.Context, listener net.Listener, server *http.Server) error {

@@ -9,11 +9,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"maps"
-	"sync"
 	"time"
-
-	"github.com/yan0ks/codename-timecode/internal/storage"
 )
 
 const (
@@ -40,27 +36,33 @@ type session struct {
 }
 
 type Service struct {
-	mu            sync.Mutex
-	path          string
-	accounts      map[string]account
-	sessions      map[string]session
+	repo          repository
 	secureCookies bool
 	now           func() time.Time
 	loginSlots    chan struct{}
 }
 
 func New(path, viewerPassword, editorPassword string, secureCookies bool) (*Service, error) {
+	accounts, err := demoAccounts(viewerPassword, editorPassword)
+	if err != nil {
+		return nil, err
+	}
+	sessions, err := loadSessions(path)
+	if err != nil {
+		return nil, err
+	}
+	return newService(&jsonRepository{path: path, accounts: accounts, sessions: sessions}, secureCookies), nil
+}
+
+func newService(repo repository, secureCookies bool) *Service {
+	return &Service{repo: repo, now: time.Now, secureCookies: secureCookies, loginSlots: make(chan struct{}, 4)}
+}
+
+func demoAccounts(viewerPassword, editorPassword string) (map[string]account, error) {
 	if viewerPassword == editorPassword {
 		return nil, errors.New("задайте разные пароли для зрителя и редактора")
 	}
-	service := &Service{
-		path:          path,
-		secureCookies: secureCookies,
-		accounts:      make(map[string]account),
-		sessions:      make(map[string]session),
-		now:           time.Now,
-		loginSlots:    make(chan struct{}, 4),
-	}
+	accounts := make(map[string]account, 2)
 	for role, password := range map[string]string{RoleViewer: viewerPassword, RoleEditor: editorPassword} {
 		if len(password) < 12 || len(password) > 128 {
 			return nil, fmt.Errorf("пароль %s должен содержать от 12 до 128 байт", role)
@@ -74,30 +76,30 @@ func New(path, viewerPassword, editorPassword string, secureCookies bool) (*Serv
 			return nil, err
 		}
 		entry.hash = key
-		service.accounts[role] = entry
+		accounts[role] = entry
 	}
-	if _, err := storage.LoadJSON(path, &service.sessions); err != nil {
-		return nil, err
-	}
-	if service.sessions == nil {
-		return nil, errors.New("в хранилище сессий ожидался объект")
-	}
-	return service, nil
+	return accounts, nil
 }
 
-func (s *Service) authenticate(login, password string) (Principal, bool) {
+func (s *Service) authenticate(ctx context.Context, login, password string) (Principal, bool, error) {
 	if len(password) > 128 {
-		return Principal{}, false
+		return Principal{}, false, nil
 	}
-	entry, exists := s.accounts[login]
+	entry, exists, err := s.repo.account(ctx, login)
+	if err != nil {
+		return Principal{}, false, err
+	}
 	if !exists {
-		entry = s.accounts[RoleViewer]
+		entry, _, err = s.repo.account(ctx, RoleViewer)
+		if err != nil {
+			return Principal{}, false, err
+		}
 	}
 	key, err := pbkdf2.Key(sha256.New, password, entry.salt[:], iterations, 32)
 	if err != nil || subtle.ConstantTimeCompare(key, entry.hash) != 1 || !exists {
-		return Principal{}, false
+		return Principal{}, false, nil
 	}
-	return entry.user, true
+	return entry.user, true, nil
 }
 
 func (s *Service) issue(ctx context.Context, user Principal, oldToken string) (string, time.Time, error) {
@@ -108,54 +110,25 @@ func (s *Service) issue(ctx context.Context, user Principal, oldToken string) (s
 	token := hex.EncodeToString(raw[:])
 	now := s.now()
 	expires := now.Add(sessionTTL)
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	next := make(map[string]session, len(s.sessions)+1)
-	oldKey := sessionKey(oldToken)
-	for key, active := range s.sessions {
-		if key != oldKey && active.ExpiresAt.After(now) {
-			next[key] = active
-		}
-	}
-	next[sessionKey(token)] = session{UserID: user.ID, ExpiresAt: expires}
-	if err := s.save(ctx, next); err != nil {
+	active := session{UserID: user.ID, ExpiresAt: expires}
+	if err := s.repo.replace(ctx, sessionKey(oldToken), sessionKey(token), active, now); err != nil {
 		return "", time.Time{}, err
 	}
 	return token, expires, nil
 }
 
-func (s *Service) lookup(token string) (Principal, bool) {
+func (s *Service) lookup(ctx context.Context, token string) (Principal, bool, error) {
 	if len(token) != 64 {
-		return Principal{}, false
+		return Principal{}, false, nil
 	}
-	s.mu.Lock()
-	active, exists := s.sessions[sessionKey(token)]
-	s.mu.Unlock()
-	if !exists || !active.ExpiresAt.After(s.now()) {
-		return Principal{}, false
-	}
-	entry, exists := s.accounts[active.UserID]
-	return entry.user, exists
+	return s.repo.principal(ctx, sessionKey(token), s.now())
 }
 
 func (s *Service) revoke(ctx context.Context, token string) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	key := sessionKey(token)
-	if _, exists := s.sessions[key]; !exists {
+	if len(token) != 64 {
 		return nil
 	}
-	next := maps.Clone(s.sessions)
-	delete(next, key)
-	return s.save(ctx, next)
-}
-
-func (s *Service) save(ctx context.Context, next map[string]session) error {
-	if err := storage.SaveJSON(ctx, s.path, next); err != nil {
-		return err
-	}
-	s.sessions = next
-	return nil
+	return s.repo.revoke(ctx, sessionKey(token))
 }
 
 func sessionKey(token string) string {

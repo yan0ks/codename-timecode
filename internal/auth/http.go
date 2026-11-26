@@ -31,7 +31,12 @@ func (s *Service) Middleware(next http.Handler) http.Handler {
 			webapi.Error(w, http.StatusForbidden, "cross_origin_forbidden", "Запрос с другого сайта запрещён")
 			return
 		}
-		if user, exists := s.lookup(sessionToken(r)); exists {
+		user, exists, err := s.lookup(r.Context(), sessionToken(r))
+		if err != nil {
+			webapi.InternalError(w, r, err)
+			return
+		}
+		if exists {
 			r = r.WithContext(context.WithValue(r.Context(), principalKey{}, user))
 		}
 		next.ServeHTTP(w, r)
@@ -53,7 +58,11 @@ func (s *Service) login(w http.ResponseWriter, r *http.Request) {
 		webapi.Error(w, http.StatusTooManyRequests, "too_many_attempts", "Слишком много попыток входа")
 		return
 	}
-	user, valid := s.authenticate(credentials.Login, credentials.Password)
+	user, valid, err := s.authenticate(r.Context(), credentials.Login, credentials.Password)
+	if err != nil {
+		webapi.InternalError(w, r, err)
+		return
+	}
 	if !valid {
 		webapi.Error(w, http.StatusUnauthorized, "invalid_credentials", "Неверный логин или пароль")
 		return
