@@ -5,12 +5,10 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
-	"slices"
 	"sort"
 	"strings"
 
 	"github.com/yan0ks/codename-timecode/internal/auth"
-	"github.com/yan0ks/codename-timecode/internal/storage"
 )
 
 const (
@@ -55,52 +53,35 @@ type Fragment struct {
 }
 
 type Catalog struct {
-	videos map[string]Video
-	repo   *repository
+	repo repository
 }
 
 func OpenCatalog(videos []Video, seed []Fragment, path string) (*Catalog, error) {
-	videosByID := make(map[string]Video, len(videos))
-	for _, video := range videos {
-		videosByID[video.ID] = video
-	}
-	items := slices.Clone(seed)
-	found, err := storage.LoadJSON(path, &items)
+	repo, err := openJSONRepository(videos, seed, path)
 	if err != nil {
 		return nil, err
 	}
-	if found && items == nil {
-		return nil, errors.New("в хранилище заявок ожидался массив")
-	}
-	return &Catalog{videos: videosByID, repo: &repository{path: path, items: items}}, nil
+	return &Catalog{repo: repo}, nil
 }
 
-func (c *Catalog) Video(id string) (Video, bool) {
-	video, exists := c.videos[id]
-	return video, exists
+func (c *Catalog) Video(ctx context.Context, id string) (Video, error) {
+	return c.repo.video(ctx, id)
 }
 
 func (c *Catalog) Fragment(ctx context.Context, id string, user auth.Principal) (Fragment, error) {
-	items, err := c.repo.snapshot(ctx)
+	item, err := c.repo.fragment(ctx, id)
 	if err != nil {
 		return Fragment{}, err
 	}
-	for _, item := range items {
-		if item.ID != id {
-			continue
-		}
-		if item.Status == StatusPublished {
-			return item, nil
-		}
+	if item.Status != StatusPublished {
 		if user.ID == "" {
 			return Fragment{}, errLoginRequired
 		}
 		if user.Role != auth.RoleEditor && user.ID != item.AuthorID {
 			return Fragment{}, errFragmentForbidden
 		}
-		return item, nil
 	}
-	return Fragment{}, errFragmentNotFound
+	return item, nil
 }
 
 func (c *Catalog) List(ctx context.Context, videoID, status string, user auth.Principal) ([]Fragment, error) {
@@ -117,18 +98,15 @@ func (c *Catalog) List(ctx context.Context, videoID, status string, user auth.Pr
 	default:
 		return nil, errInvalidStatus
 	}
-	if _, exists := c.Video(videoID); !exists {
-		return nil, errVideoNotFound
+	if _, err := c.Video(ctx, videoID); err != nil {
+		return nil, err
 	}
-	items, err := c.repo.snapshot(ctx)
+	items, err := c.repo.list(ctx, videoID)
 	if err != nil {
 		return nil, err
 	}
 	list := make([]Fragment, 0)
 	for _, item := range items {
-		if item.VideoID != videoID {
-			continue
-		}
 		if (status == "mine" && item.AuthorID == user.ID) || item.Status == status {
 			list = append(list, item)
 		}
@@ -145,7 +123,11 @@ func (c *Catalog) Submit(ctx context.Context, videoID string, user auth.Principa
 	if user.ID == "" {
 		return Fragment{}, errLoginRequired
 	}
-	title, err := c.validateFragment(videoID, start, end, title)
+	video, err := c.Video(ctx, videoID)
+	if err != nil {
+		return Fragment{}, err
+	}
+	title, err = validateFragment(video, start, end, title)
 	if err != nil {
 		return Fragment{}, err
 	}
@@ -163,10 +145,10 @@ func (c *Catalog) Submit(ctx context.Context, videoID string, user auth.Principa
 		Status:       StatusPending,
 		AuthorID:     user.ID,
 	}
-	err = c.repo.update(ctx, func(items []Fragment) ([]Fragment, error) {
-		return append(items, created), nil
-	})
-	return created, err
+	if err := c.repo.insert(ctx, created); err != nil {
+		return Fragment{}, err
+	}
+	return created, nil
 }
 
 func (c *Catalog) Review(ctx context.Context, id string, user auth.Principal, decision string) (Fragment, error) {
@@ -176,7 +158,7 @@ func (c *Catalog) Review(ctx context.Context, id string, user auth.Principal, de
 	if decision != "approve" && decision != "reject" {
 		return Fragment{}, errInvalidDecision
 	}
-	return c.updateFragment(ctx, id, func(item Fragment, items []Fragment) (Fragment, error) {
+	return c.repo.change(ctx, id, func(_ Video, item Fragment, items []Fragment) (Fragment, error) {
 		if item.Status != StatusPending {
 			return Fragment{}, errAlreadyReviewed
 		}
@@ -199,7 +181,7 @@ func (c *Catalog) EditPublished(ctx context.Context, id string, user auth.Princi
 	if start == nil && end == nil && title == nil {
 		return Fragment{}, errEmptyPatch
 	}
-	return c.updateFragment(ctx, id, func(item Fragment, items []Fragment) (Fragment, error) {
+	return c.repo.change(ctx, id, func(video Video, item Fragment, items []Fragment) (Fragment, error) {
 		if item.Status != StatusPublished {
 			return Fragment{}, errNotPublished
 		}
@@ -212,7 +194,7 @@ func (c *Catalog) EditPublished(ctx context.Context, id string, user auth.Princi
 		if title != nil {
 			item.Title = *title
 		}
-		trimmedTitle, err := c.validateFragment(item.VideoID, item.StartSeconds, item.EndSeconds, item.Title)
+		trimmedTitle, err := validateFragment(video, item.StartSeconds, item.EndSeconds, item.Title)
 		if err != nil {
 			return Fragment{}, err
 		}
@@ -228,7 +210,7 @@ func (c *Catalog) WithdrawPublished(ctx context.Context, id string, user auth.Pr
 	if err := requireEditor(user); err != nil {
 		return err
 	}
-	_, err := c.updateFragment(ctx, id, func(item Fragment, _ []Fragment) (Fragment, error) {
+	_, err := c.repo.change(ctx, id, func(_ Video, item Fragment, _ []Fragment) (Fragment, error) {
 		if item.Status != StatusPublished {
 			return Fragment{}, errNotPublished
 		}
@@ -238,33 +220,7 @@ func (c *Catalog) WithdrawPublished(ctx context.Context, id string, user auth.Pr
 	return err
 }
 
-func (c *Catalog) updateFragment(ctx context.Context, id string, change func(Fragment, []Fragment) (Fragment, error)) (Fragment, error) {
-	var result Fragment
-	err := c.repo.update(ctx, func(items []Fragment) ([]Fragment, error) {
-		for i, item := range items {
-			if item.ID == id {
-				updated, err := change(item, items)
-				if err != nil {
-					return nil, err
-				}
-				items[i] = updated
-				result = updated
-				return items, nil
-			}
-		}
-		return nil, errFragmentNotFound
-	})
-	if err != nil {
-		return Fragment{}, err
-	}
-	return result, nil
-}
-
-func (c *Catalog) validateFragment(videoID string, start, end int, title string) (string, error) {
-	video, exists := c.Video(videoID)
-	if !exists {
-		return "", errVideoNotFound
-	}
+func validateFragment(video Video, start, end int, title string) (string, error) {
 	if start < 0 || start >= end || end > video.DurationSeconds {
 		return "", errInvalidBounds
 	}

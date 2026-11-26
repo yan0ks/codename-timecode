@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"log"
@@ -14,6 +15,8 @@ import (
 	"time"
 
 	"github.com/yan0ks/codename-timecode/internal/auth"
+	"github.com/yan0ks/codename-timecode/internal/fragments"
+	"github.com/yan0ks/codename-timecode/internal/storage"
 )
 
 func main() {
@@ -26,7 +29,18 @@ func main() {
 
 func run(ctx context.Context) error {
 	dataDir := env("TIMECODE_DATA_DIR", "data")
-	catalog, err := newDemoCatalog(filepath.Join(dataDir, "fragments.json"))
+	startup, cancelStartup := context.WithTimeout(ctx, 15*time.Second)
+	defer cancelStartup()
+	var db *sql.DB
+	if connection := os.Getenv("TIMECODE_DATABASE_URL"); connection != "" {
+		var err error
+		db, err = storage.OpenPostgres(startup, connection)
+		if err != nil {
+			return fmt.Errorf("open PostgreSQL: %w", err)
+		}
+		defer db.Close()
+	}
+	catalog, err := openDemoCatalog(startup, db, filepath.Join(dataDir, "fragments.json"))
 	if err != nil {
 		return fmt.Errorf("open fragments: %w", err)
 	}
@@ -39,6 +53,7 @@ func run(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("open accounts and sessions: %w", err)
 	}
+	cancelStartup()
 	server := &http.Server{
 		Addr:              env("TIMECODE_ADDR", "localhost:8080"),
 		Handler:           newMux(os.Getenv("TIMECODE_VIDEO_FILE"), catalog, sessions),
@@ -54,6 +69,13 @@ func run(ctx context.Context) error {
 	}
 	log.Printf("Timecode: http://%s", server.Addr)
 	return serve(ctx, listener, server)
+}
+
+func openDemoCatalog(ctx context.Context, db *sql.DB, path string) (*fragments.Catalog, error) {
+	if db != nil {
+		return newPostgresDemoCatalog(ctx, db, path)
+	}
+	return newDemoCatalog(path)
 }
 
 func serve(ctx context.Context, listener net.Listener, server *http.Server) error {

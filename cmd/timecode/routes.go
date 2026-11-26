@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"net/http"
 	"os"
@@ -17,13 +18,23 @@ import (
 const videoURL = "/videos/1/media"
 
 func newDemoCatalog(path string) (*fragments.Catalog, error) {
+	videos, seed := demoCatalogData()
+	return fragments.OpenCatalog(videos, seed, path)
+}
+
+func newPostgresDemoCatalog(ctx context.Context, db *sql.DB, legacyPath string) (*fragments.Catalog, error) {
+	videos, seed := demoCatalogData()
+	return fragments.OpenPostgresCatalog(ctx, db, videos, seed, legacyPath)
+}
+
+func demoCatalogData() ([]fragments.Video, []fragments.Fragment) {
 	video := fragments.Video{
 		ID:              "1",
 		Title:           "Атланты",
 		URL:             videoURL,
 		DurationSeconds: 60,
 	}
-	return fragments.OpenCatalog([]fragments.Video{video}, []fragments.Fragment{
+	return []fragments.Video{video}, []fragments.Fragment{
 		{
 			ID:           "1",
 			VideoID:      video.ID,
@@ -32,7 +43,7 @@ func newDemoCatalog(path string) (*fragments.Catalog, error) {
 			Title:        "Начало ролика",
 			Status:       fragments.StatusPublished,
 		},
-	}, path)
+	}
 }
 
 func newMux(videoFile string, catalog *fragments.Catalog, sessions *auth.Service) http.Handler {

@@ -32,9 +32,9 @@ func RegisterRoutes(mux *http.ServeMux, catalog *Catalog) {
 }
 
 func (h handler) getVideo(w http.ResponseWriter, r *http.Request) {
-	video, exists := h.catalog.Video(r.PathValue("id"))
-	if !exists {
-		writeError(w, r, errVideoNotFound)
+	video, err := h.catalog.Video(r.Context(), r.PathValue("id"))
+	if err != nil {
+		writeError(w, r, err)
 		return
 	}
 	webapi.JSON(w, http.StatusOK, video)
