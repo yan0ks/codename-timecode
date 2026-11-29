@@ -125,7 +125,7 @@ func scanVideo(row *sql.Row) (Video, error) {
 	var video Video
 	err := row.Scan(&video.ID, &video.Title, &video.URL, &video.DurationSeconds)
 	if errors.Is(err, sql.ErrNoRows) {
-		return Video{}, errVideoNotFound
+		return Video{}, ErrVideoNotFound
 	}
 	return video, err
 }

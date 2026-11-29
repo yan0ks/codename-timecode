@@ -5,17 +5,18 @@ import (
 	"database/sql"
 	"errors"
 	"net/http"
-	"os"
 	"time"
 
 	"github.com/yan0ks/codename-timecode/internal/apidocs"
 	"github.com/yan0ks/codename-timecode/internal/auth"
 	"github.com/yan0ks/codename-timecode/internal/fragments"
+	"github.com/yan0ks/codename-timecode/internal/playback"
 	"github.com/yan0ks/codename-timecode/internal/site"
 	"github.com/yan0ks/codename-timecode/internal/webapi"
 )
 
-const videoURL = "/videos/1/media"
+const demoVideoID = "1"
+const videoURL = "/videos/" + demoVideoID + "/media"
 
 func newDemoCatalog(path string) (*fragments.Catalog, error) {
 	videos, seed := demoCatalogData()
@@ -29,7 +30,7 @@ func newPostgresDemoCatalog(ctx context.Context, db *sql.DB, legacyPath string) 
 
 func demoCatalogData() ([]fragments.Video, []fragments.Fragment) {
 	video := fragments.Video{
-		ID:              "1",
+		ID:              demoVideoID,
 		Title:           "Атланты",
 		URL:             videoURL,
 		DurationSeconds: 60,
@@ -53,9 +54,8 @@ func newMux(videoFile string, catalog *fragments.Catalog, sessions *auth.Service
 	sessions.RegisterRoutes(mux)
 	site.RegisterRoutes(mux)
 	apidocs.RegisterRoutes(mux)
-	mux.HandleFunc("GET "+videoURL, func(w http.ResponseWriter, r *http.Request) {
-		serveDemoVideo(w, r, videoFile)
-	})
+	media := mediaHandler{playback: playback.New(catalog, playback.VideoFileStore{VideoID: demoVideoID, Path: videoFile})}
+	mux.HandleFunc("GET "+videoURL, media.streamVideo)
 	handler := webapi.WithRequestID(sessions.Middleware(webapi.WithRoutingErrors(mux)))
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("X-Content-Type-Options", "nosniff")
@@ -71,28 +71,25 @@ func health(w http.ResponseWriter, _ *http.Request) {
 	w.Write([]byte("ok\n"))
 }
 
-func serveDemoVideo(w http.ResponseWriter, r *http.Request, path string) {
-	file, err := os.Open(path)
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			webapi.Error(w, http.StatusNotFound, "media_not_found", "Файл видео недоступен")
-			return
-		}
-		webapi.InternalError(w, r, err)
-		return
-	}
-	defer file.Close()
+type mediaHandler struct {
+	playback *playback.Playback
+}
 
-	info, err := file.Stat()
+func (h mediaHandler) streamVideo(w http.ResponseWriter, r *http.Request) {
+	media, err := h.playback.Open(r.Context(), demoVideoID)
 	if err != nil {
-		webapi.InternalError(w, r, err)
+		switch {
+		case errors.Is(err, fragments.ErrVideoNotFound):
+			webapi.Error(w, http.StatusNotFound, "video_not_found", "Видео не найдено")
+		case errors.Is(err, playback.ErrMediaNotFound):
+			webapi.Error(w, http.StatusNotFound, "media_not_found", "Файл видео недоступен")
+		default:
+			webapi.InternalError(w, r, err)
+		}
 		return
 	}
-	if !info.Mode().IsRegular() {
-		webapi.Error(w, http.StatusNotFound, "media_not_found", "Файл видео недоступен")
-		return
-	}
+	defer media.Content.Close()
 
 	w.Header().Set("Content-Type", "video/mp4")
-	http.ServeContent(w, r, info.Name(), info.ModTime(), file)
+	http.ServeContent(w, r, media.Name, media.Modified, media.Content)
 }

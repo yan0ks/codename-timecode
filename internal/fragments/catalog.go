@@ -20,7 +20,7 @@ const (
 )
 
 var (
-	errVideoNotFound     = errors.New("Видео не найдено")
+	ErrVideoNotFound     = errors.New("Видео не найдено")
 	errFragmentNotFound  = errors.New("Заявка не найдена")
 	errLoginRequired     = errors.New("Войдите в аккаунт")
 	errEditorRequired    = errors.New("Действие доступно редактору")

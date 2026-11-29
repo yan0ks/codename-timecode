@@ -56,7 +56,7 @@ func (r *jsonRepository) video(ctx context.Context, id string) (Video, error) {
 	}
 	video, ok := r.videos[id]
 	if !ok {
-		return Video{}, errVideoNotFound
+		return Video{}, ErrVideoNotFound
 	}
 	return video, nil
 }
