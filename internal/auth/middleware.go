@@ -18,7 +18,7 @@ func CurrentUser(ctx context.Context) (entity.Principal, bool) {
 
 func (s *Service) Middleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		cookie, err := r.Cookie("session_id")
+		cookie, err := r.Cookie(sessionCookieName)
 		if err == nil {
 			principal, err := s.GetUserBySessionID(cookie.Value)
 			if err == nil {
