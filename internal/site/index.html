@@ -1,0 +1,113 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#10151e">
+  <title>Timecode</title>
+  <link rel="stylesheet" href="/assets/style.css">
+  <script src="/assets/app.js" defer></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <a class="brand" href="/" aria-label="Timecode, главная"><span class="brand-mark" aria-hidden="true"></span>Timecode</a>
+      <div class="account">
+        <a class="api-link" href="/docs">Swagger</a>
+        <span id="identity" class="role" hidden></span>
+        <button class="button secondary" id="login-open" type="button">Войти</button>
+        <button class="button secondary" id="logout" type="button" hidden>Выйти</button>
+      </div>
+    </div>
+  </header>
+  <main class="workspace">
+    <section class="view" aria-labelledby="video-title">
+      <div class="view-heading">
+        <div>
+          <p class="eyebrow">Видео</p>
+          <h1 id="video-title">Загрузка видео…</h1>
+        </div>
+        <span id="video-duration" class="duration"></span>
+      </div>
+      <div class="player">
+        <video id="video" controls preload="metadata" playsinline aria-label="Видеоплеер"></video>
+        <p id="media-error" class="media-error" hidden>Видео недоступно. Подборку фрагментов всё ещё можно просмотреть.</p>
+      </div>
+      <section class="timeline-card" aria-labelledby="timeline-title">
+        <div class="timeline-header">
+          <h2 id="timeline-title">Шкала фрагментов</h2>
+          <output class="time" id="playhead-time" aria-label="Текущее время">00:00</output>
+        </div>
+        <div class="timeline" id="timeline" aria-label="Опубликованные фрагменты на шкале">
+          <div id="timeline-segments" class="timeline-segments"></div>
+          <div id="playhead" class="playhead" aria-hidden="true"></div>
+        </div>
+        <div class="ticks" id="ticks" aria-hidden="true"></div>
+      </section>
+    </section>
+    <aside class="panel" aria-labelledby="fragment-title">
+      <div class="panel-header">
+        <div>
+          <p class="eyebrow">Таймкоды</p>
+          <h2 id="fragment-title">Фрагменты</h2>
+        </div>
+        <button class="button primary" id="submit-open" type="button"><span aria-hidden="true">+</span> Предложить</button>
+      </div>
+      <div class="tabs" aria-label="Разделы фрагментов">
+        <button type="button" class="tab" data-view="published" aria-pressed="true">Подборка</button>
+        <button type="button" class="tab" data-view="mine" aria-pressed="false" hidden>Мои заявки</button>
+        <button type="button" class="tab" data-view="pending" aria-pressed="false" hidden>Очередь <span class="count" id="pending-count">0</span></button>
+      </div>
+      <div class="search" id="search" hidden>
+        <input id="fragment-search" type="search" aria-label="Поиск по подборке" placeholder="Найти фрагмент">
+      </div>
+      <div id="fragment-list" class="fragment-list" aria-live="polite"></div>
+    </aside>
+  </main>
+  <div id="notice" class="notice" role="status" hidden></div>
+
+  <dialog id="login-dialog" aria-labelledby="login-title">
+    <form id="login-form">
+      <div class="dialog-heading">
+        <h2 id="login-title">Войти в Timecode</h2>
+        <button type="button" class="icon-button" data-close aria-label="Закрыть">×</button>
+      </div>
+      <label>Логин <input name="login" autocomplete="username" required placeholder="viewer или editor"></label>
+      <label>Пароль <input name="password" type="password" autocomplete="current-password" required></label>
+      <p class="message" id="login-error" role="alert" hidden></p>
+      <button class="button primary wide" type="submit">Войти</button>
+    </form>
+  </dialog>
+
+  <dialog id="submit-dialog" aria-labelledby="submit-title">
+    <form id="submit-form">
+      <div class="dialog-heading">
+        <h2 id="submit-title">Предложить фрагмент</h2>
+        <button type="button" class="icon-button" data-close aria-label="Закрыть">×</button>
+      </div>
+      <div class="fields">
+        <label>Начало, сек. <input name="start_seconds" type="number" required min="0" step="1"></label>
+        <label>Конец, сек. <input name="end_seconds" type="number" required min="1" step="1"></label>
+      </div>
+      <label>Подпись <input name="title" maxlength="160" required placeholder="Что происходит в этом фрагменте"></label>
+      <p class="message" id="submit-error" role="alert" hidden></p>
+      <button class="button primary wide" id="submit-action" type="submit">Отправить редактору</button>
+    </form>
+  </dialog>
+
+  <dialog id="withdraw-dialog" aria-labelledby="withdraw-title">
+    <form id="withdraw-form">
+      <div class="dialog-heading">
+        <h2 id="withdraw-title">Снять с публикации?</h2>
+        <button type="button" class="icon-button" data-close aria-label="Закрыть">×</button>
+      </div>
+      <p class="dialog-copy">Отрезок <strong id="withdraw-fragment"></strong> исчезнет из общей подборки. Заявка останется в истории автора.</p>
+      <p class="message" id="withdraw-error" role="alert" hidden></p>
+      <div class="dialog-actions">
+        <button class="button secondary" type="button" data-close>Отмена</button>
+        <button class="button danger" type="submit">Снять с публикации</button>
+      </div>
+    </form>
+  </dialog>
+</body>
+</html>

@@ -11,17 +11,21 @@ import (
 )
 
 func TestMeRestoresRoleFromSession(t *testing.T) {
-	service := NewService(NewMemoryRepo())
-	handler := NewHandler(service)
+	service, err := New("", "viewer-test-password", "editor-test-password", false)
+	if err != nil {
+		t.Fatal(err)
+	}
 	mux := http.NewServeMux()
-	mux.HandleFunc("POST /login", handler.Login)
-	mux.Handle("GET /me", service.Middleware(http.HandlerFunc(handler.Me)))
+	service.RegisterRoutes(mux)
+	app := service.Middleware(mux)
 
-	for _, role := range []entity.Role{entity.RoleViewer, entity.RoleEditor} {
-		t.Run(string(role), func(t *testing.T) {
-			body := `{"login":"` + string(role) + `","password":"` + string(role) + `"}`
+	for _, role := range []string{entity.RoleViewer, entity.RoleEditor} {
+		t.Run(role, func(t *testing.T) {
+			body := `{"login":"` + role + `","password":"` + role + `-test-password"}`
+			loginReq := httptest.NewRequest(http.MethodPost, "/login", strings.NewReader(body))
+			loginReq.Header.Set("Content-Type", "application/json")
 			login := httptest.NewRecorder()
-			mux.ServeHTTP(login, httptest.NewRequest(http.MethodPost, "/login", strings.NewReader(body)))
+			app.ServeHTTP(login, loginReq)
 			cookies := login.Result().Cookies()
 			if login.Code != http.StatusOK || len(cookies) != 1 {
 				t.Fatalf("login returned %d and %d cookies", login.Code, len(cookies))
@@ -29,12 +33,12 @@ func TestMeRestoresRoleFromSession(t *testing.T) {
 			req := httptest.NewRequest(http.MethodGet, "/me", nil)
 			req.AddCookie(cookies[0])
 			me := httptest.NewRecorder()
-			mux.ServeHTTP(me, req)
+			app.ServeHTTP(me, req)
 			var principal entity.Principal
 			if err := json.NewDecoder(me.Body).Decode(&principal); err != nil {
 				t.Fatal(err)
 			}
-			if me.Code != http.StatusOK || principal.Role != role {
+			if me.Code != http.StatusOK || principal.Role != role || principal.ID != role {
 				t.Fatalf("GET /me returned status %d and role %q, want 200 and %q", me.Code, principal.Role, role)
 			}
 		})
