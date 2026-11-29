@@ -29,6 +29,12 @@
         </div>
         <span id="video-duration" class="duration"></span>
       </div>
+      <div class="video-controls">
+        <label>Выбрать видео
+          <select id="video-select" disabled></select>
+        </label>
+        <button class="button secondary" id="upload-open" type="button" hidden>Добавить видео</button>
+      </div>
       <div class="player">
         <video id="video" controls preload="metadata" playsinline aria-label="Видеоплеер"></video>
         <p id="media-error" class="media-error" hidden>Видео недоступно. Подборку фрагментов всё ещё можно просмотреть.</p>
@@ -76,6 +82,20 @@
       <label>Пароль <input name="password" type="password" autocomplete="current-password" required></label>
       <p class="message" id="login-error" role="alert" hidden></p>
       <button class="button primary wide" type="submit">Войти</button>
+    </form>
+  </dialog>
+
+  <dialog id="upload-dialog" aria-labelledby="upload-title">
+    <form id="upload-form">
+      <div class="dialog-heading">
+        <h2 id="upload-title">Добавить видео</h2>
+        <button type="button" class="icon-button" id="upload-close" data-close aria-label="Закрыть">×</button>
+      </div>
+      <label>Название <input name="title" maxlength="160" required></label>
+      <label>Файл MP4 до 100 МиБ <input name="media" type="file" accept=".mp4,video/mp4" required></label>
+      <p class="dialog-copy" id="upload-progress" role="status" hidden>Видео загружается…</p>
+      <p class="message" id="upload-error" role="alert" hidden></p>
+      <button class="button primary wide" id="upload-action" type="submit">Загрузить видео</button>
     </form>
   </dialog>
 

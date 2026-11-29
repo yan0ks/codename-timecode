@@ -6,6 +6,11 @@ const loginDialog = byId("login-dialog");
 const submitDialog = byId("submit-dialog");
 const withdrawForm = byId("withdraw-form");
 const withdrawDialog = byId("withdraw-dialog");
+const videoSelect = byId("video-select");
+const uploadForm = byId("upload-form");
+const uploadDialog = byId("upload-dialog");
+const uploadAction = byId("upload-action");
+const maxUploadSize = 100 * 1024 * 1024;
 const tabs = Array.from(document.querySelectorAll("[data-view]"));
 const statuses = {pending: "На рассмотрении", published: "Опубликован", rejected: "Отклонён", withdrawn: "Снят с публикации"};
 const emptyTexts = {
@@ -18,20 +23,22 @@ const state = {
   view: "published",
   selected: null,
   meta: null,
+  videos: [],
   lists: {published: [], mine: [], pending: []}
 };
 const reviewing = new Set();
 let refreshVersion = 0;
+let catalogVersion = 0;
 let activeRefresh;
 let updatingPage = false;
 let noticeTimer;
 let queuedSeek = null;
 
-async function request(path, method = "GET", payload) {
-  const options = {method, credentials: "same-origin", signal: AbortSignal.timeout(12000)};
+async function request(path, method = "GET", payload, rawFile = false) {
+  const options = {method, credentials: "same-origin", signal: AbortSignal.timeout(rawFile ? 190000 : 12000)};
   if (payload !== undefined) {
-    options.headers = {"Content-Type": "application/json"};
-    options.body = JSON.stringify(payload);
+    options.headers = {"Content-Type": rawFile ? "video/mp4" : "application/json"};
+    options.body = rawFile ? payload : JSON.stringify(payload);
   }
   const res = await fetch(path, options);
   if (res.status === 204) return null;
@@ -79,6 +86,8 @@ function setUser(user) {
   byId("identity").hidden = !user;
   byId("login-open").hidden = Boolean(user);
   byId("logout").hidden = !user;
+  byId("upload-open").hidden = user?.role !== "editor";
+  if (user?.role !== "editor" && uploadDialog.open && !uploadAction.disabled) uploadDialog.close();
   byId("pending-count").textContent = state.lists.pending.length;
   for (const tab of tabs) {
     tab.hidden = (tab.dataset.view === "mine" && !user) ||
@@ -232,7 +241,7 @@ async function copyLink(seconds) {
 async function refresh(retry = true) {
   const version = ++refreshVersion;
   const user = state.user;
-  const base = "/videos/1/fragments?status=";
+  const base = videoPath() + "/fragments?status=";
   try {
     const [published, mine, pending] = await Promise.all([
       request(base + "published"),
@@ -330,6 +339,18 @@ byId("logout").addEventListener("click", async () => {
   }
 });
 byId("submit-open").addEventListener("click", () => openFragmentForm());
+videoSelect.addEventListener("change", () => {
+  const selected = state.videos.find((item) => item.id === videoSelect.value);
+  if (selected) selectVideo(selected);
+});
+byId("upload-open").addEventListener("click", () => {
+  uploadForm.reset();
+  showFormError("upload-error");
+  uploadDialog.showModal();
+});
+uploadDialog.addEventListener("cancel", (event) => {
+  if (uploadAction.disabled) event.preventDefault();
+});
 for (const tab of tabs) {
   tab.addEventListener("click", () => {
     state.view = tab.dataset.view;
@@ -358,6 +379,34 @@ loginForm.addEventListener("submit", async (event) => {
   }
 });
 
+uploadForm.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  if (uploadAction.disabled) return;
+  const input = new FormData(uploadForm);
+  const file = input.get("media");
+  if (file.size > maxUploadSize) {
+    showFormError("upload-error", "Файл превышает 100 МиБ.");
+    return;
+  }
+  uploadAction.disabled = byId("upload-close").disabled = true;
+  byId("upload-progress").hidden = false;
+  showFormError("upload-error");
+  try {
+    const query = new URLSearchParams({title: input.get("title")});
+    const uploaded = await request("/videos?" + query, "POST", file, true);
+    catalogVersion++;
+    renderVideos([...state.videos.filter((item) => item.id !== uploaded.id), uploaded]);
+    uploadDialog.close();
+    selectVideo(uploaded);
+    showMessage("Видео добавлено в каталог.");
+  } catch (error) {
+    showFormError("upload-error", error.name === "TimeoutError" ? "Загрузка заняла слишком много времени." : error.message);
+  } finally {
+    byId("upload-progress").hidden = true;
+    uploadAction.disabled = byId("upload-close").disabled = false;
+  }
+});
+
 submitForm.addEventListener("submit", async (event) => {
   event.preventDefault();
   const submit = event.submitter;
@@ -372,7 +421,7 @@ submitForm.addEventListener("submit", async (event) => {
       title: input.title
     };
     if (id) await request("/fragments/" + encodeURIComponent(id), "PATCH", data);
-    else await request("/videos/1/fragments", "POST", data);
+    else await request(videoPath() + "/fragments", "POST", data);
     submitDialog.close();
     if (!id && state.user) {
       state.view = "mine";
@@ -416,25 +465,73 @@ video.addEventListener("loadedmetadata", () => {
   renderClock();
 });
 
-async function loadVideo() {
-  state.meta = await request("/videos/1");
+function videoPath() {
+  return "/videos/" + encodeURIComponent(state.meta.id);
+}
+
+function renderVideos(videos) {
+  if (JSON.stringify(videos) === JSON.stringify(state.videos)) return;
+  state.videos = videos;
+  videoSelect.replaceChildren();
+  for (const item of videos) {
+    const option = document.createElement("option");
+    option.value = item.id;
+    option.textContent = item.title;
+    videoSelect.append(option);
+  }
+  videoSelect.disabled = videos.length < 2;
+  if (state.meta) videoSelect.value = state.meta.id;
+}
+
+function selectVideo(selected, initial = false) {
+  if (state.meta?.id === selected.id) return;
+  refreshVersion++;
+  state.meta = selected;
+  state.selected = queuedSeek = null;
+  state.lists = {published: [], mine: [], pending: []};
+  byId("fragment-search").value = "";
+  byId("pending-count").textContent = 0;
+  byId("media-error").hidden = true;
+  videoSelect.value = selected.id;
   byId("video-title").textContent = state.meta.title;
   byId("video-duration").textContent = timecode(state.meta.duration_seconds);
   video.src = state.meta.url;
+  byId("ticks").replaceChildren();
   for (let i = 0; i <= 4; i++) {
     const tick = document.createElement("span");
     tick.textContent = timecode(i * state.meta.duration_seconds / 4);
     byId("ticks").append(tick);
   }
-  const time = new URLSearchParams(location.search).get("t");
-  if (time !== null) seek(Number(time), null, false);
+  const url = new URL(window.location.href);
+  const requested = url.searchParams.get("video") || "1";
+  const time = url.searchParams.get("t");
+  if (!initial || selected.id !== requested) url.searchParams.delete("t");
+  if (selected.id !== "1") url.searchParams.set("video", selected.id);
+  else url.searchParams.delete("video");
+  if (url.href !== window.location.href) history.replaceState(null, "", url);
+  if (initial && requested === selected.id && time !== null) seek(Number(time), null, false);
+  renderClock();
+  renderTimeline();
+  renderList();
+  if (!initial) refreshQuietly(true);
+}
+
+async function loadVideos() {
+  const version = catalogVersion;
+  const videos = await request("/videos");
+  if (version !== catalogVersion) return;
+  renderVideos(videos);
+  if (!state.meta && videos.length) {
+    const requested = new URLSearchParams(window.location.search).get("video") || "1";
+    selectVideo(videos.find((item) => item.id === requested) || videos[0], true);
+  }
 }
 
 async function updatePage() {
   if (updatingPage) return;
   updatingPage = true;
   try {
-    if (!state.meta) await loadVideo();
+    await loadVideos();
     const userChanged = await syncUser();
     await refreshQuietly(userChanged);
   } catch (error) {

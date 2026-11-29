@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"mime"
 	"net/http"
 	"time"
 
@@ -17,6 +18,8 @@ import (
 
 const demoVideoID = "1"
 const videoURL = "/videos/" + demoVideoID + "/media"
+const maxUploadBytes = 100 << 20
+const uploadTimeout = 3 * time.Minute
 
 func newDemoCatalog(path string) (*fragments.Catalog, error) {
 	videos, seed := demoCatalogData()
@@ -47,21 +50,31 @@ func demoCatalogData() ([]fragments.Video, []fragments.Fragment) {
 	}
 }
 
-func newMux(videoFile string, catalog *fragments.Catalog, sessions *auth.Service) http.Handler {
+func newMux(videoFile, videoDir string, catalog *fragments.Catalog, sessions *auth.Service) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /health", health)
 	fragments.RegisterRoutes(mux, catalog)
 	sessions.RegisterRoutes(mux)
 	site.RegisterRoutes(mux)
 	apidocs.RegisterRoutes(mux)
-	media := mediaHandler{playback: playback.New(catalog, playback.VideoFileStore{VideoID: demoVideoID, Path: videoFile})}
-	mux.HandleFunc("GET "+videoURL, media.streamVideo)
+	files := playback.VideoFileStore{VideoID: demoVideoID, Path: videoFile, Dir: videoDir}
+	media := mediaHandler{playback: playback.New(catalog, files)}
+	mux.HandleFunc("GET /videos/{id}/media", media.streamVideo)
+	mux.HandleFunc("POST /videos", media.uploadVideo)
 	handler := webapi.WithRequestID(sessions.Middleware(webapi.WithRoutingErrors(mux)))
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("Referrer-Policy", "same-origin")
 		w.Header().Set("Content-Security-Policy", "default-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
-		ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+		timeout := 5 * time.Second
+		if r.Method == http.MethodPost && r.URL.Path == "/videos" {
+			timeout = uploadTimeout
+			controller := http.NewResponseController(w)
+			now := time.Now()
+			controller.SetReadDeadline(now.Add(timeout))
+			controller.SetWriteDeadline(now.Add(timeout + 5*time.Second))
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), timeout)
 		defer cancel()
 		handler.ServeHTTP(w, r.WithContext(ctx))
 	})
@@ -76,7 +89,7 @@ type mediaHandler struct {
 }
 
 func (h mediaHandler) streamVideo(w http.ResponseWriter, r *http.Request) {
-	media, err := h.playback.Open(r.Context(), demoVideoID)
+	media, err := h.playback.Open(r.Context(), r.PathValue("id"))
 	if err != nil {
 		switch {
 		case errors.Is(err, fragments.ErrVideoNotFound):
@@ -92,4 +105,37 @@ func (h mediaHandler) streamVideo(w http.ResponseWriter, r *http.Request) {
 
 	w.Header().Set("Content-Type", "video/mp4")
 	http.ServeContent(w, r, media.Name, media.Modified, media.Content)
+}
+
+func (h mediaHandler) uploadVideo(w http.ResponseWriter, r *http.Request) {
+	contentType, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
+	if err != nil || contentType != "video/mp4" {
+		webapi.Error(w, http.StatusUnsupportedMediaType, "unsupported_media_type", "Ожидается Content-Type: video/mp4")
+		return
+	}
+	if r.ContentLength > maxUploadBytes {
+		webapi.Error(w, http.StatusRequestEntityTooLarge, "body_too_large", "Файл превышает 100 МиБ")
+		return
+	}
+	user, _ := auth.CurrentUser(r.Context())
+	r.Body = http.MaxBytesReader(w, r.Body, maxUploadBytes)
+	video, err := h.playback.Upload(r.Context(), user, r.URL.Query().Get("title"), r.Body)
+	var limit *http.MaxBytesError
+	switch {
+	case errors.Is(err, playback.ErrLoginRequired):
+		webapi.Error(w, http.StatusUnauthorized, "login_required", err.Error())
+	case errors.Is(err, playback.ErrEditorRequired):
+		webapi.Error(w, http.StatusForbidden, "editor_required", err.Error())
+	case errors.Is(err, playback.ErrVideoTitle):
+		webapi.Error(w, http.StatusBadRequest, "invalid_title", err.Error())
+	case errors.Is(err, playback.ErrInvalidMP4):
+		webapi.Error(w, http.StatusBadRequest, "invalid_mp4", err.Error())
+	case errors.As(err, &limit):
+		webapi.Error(w, http.StatusRequestEntityTooLarge, "body_too_large", "Файл превышает 100 МиБ")
+	case err != nil:
+		webapi.InternalError(w, r, err)
+	default:
+		w.Header().Set("Location", "/videos/"+video.ID)
+		webapi.JSON(w, http.StatusCreated, video)
+	}
 }
