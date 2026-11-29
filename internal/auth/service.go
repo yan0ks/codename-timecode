@@ -11,6 +11,7 @@ import (
 
 type Repository interface {
 	GetUserByLogin(login string) (entity.User, error)
+	GetUserByID(id string) (entity.User, error)
 	CreateSession(session entity.Session) error
 	GetSessionByID(id string) (entity.Session, error)
 	DeleteSession(id string) error
@@ -60,12 +61,16 @@ func (s *Service) GetUserBySessionID(sessionID string) (entity.Principal, error)
 		return entity.Principal{}, entity.ErrUnauthorized
 	}
 
-	if time.Now().After(session.ExpiresAt) {
+	if !session.ExpiresAt.After(time.Now()) {
 		_ = s.repo.DeleteSession(sessionID)
 		return entity.Principal{}, entity.ErrUnauthorized
 	}
 
-	return entity.Principal{ID: session.UserID, Role: entity.RoleViewer}, nil
+	user, err := s.repo.GetUserByID(session.UserID)
+	if err != nil {
+		return entity.Principal{}, entity.ErrUnauthorized
+	}
+	return entity.Principal{ID: user.ID, Role: user.Role}, nil
 }
 
 func (s *Service) Logout(sessionID string) {
