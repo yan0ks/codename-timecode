@@ -6,6 +6,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/yan0ks/codename-timecode/internal/auth"
 )
 
 func TestDemoVideoRange(t *testing.T) {
@@ -17,7 +19,7 @@ func TestDemoVideoRange(t *testing.T) {
 	req := httptest.NewRequest(http.MethodGet, "/videos/1/media", nil)
 	req.Header.Set("Range", "bytes=2-4")
 	rec := httptest.NewRecorder()
-	newMux(path).ServeHTTP(rec, req)
+	mediaTestApp(t, path).ServeHTTP(rec, req)
 
 	if rec.Code != http.StatusPartialContent || rec.Body.String() != "cde" {
 		t.Fatalf("response = %d %q, want 206 cde", rec.Code, rec.Body.String())
@@ -30,9 +32,22 @@ func TestDemoVideoRange(t *testing.T) {
 func TestDemoVideoWithoutConfiguredFile(t *testing.T) {
 	req := httptest.NewRequest(http.MethodGet, "/videos/1/media", nil)
 	rec := httptest.NewRecorder()
-	newMux("").ServeHTTP(rec, req)
+	mediaTestApp(t, "").ServeHTTP(rec, req)
 
 	if rec.Code != http.StatusNotFound {
 		t.Errorf("status = %d, want 404", rec.Code)
 	}
+}
+
+func mediaTestApp(t *testing.T, path string) http.Handler {
+	t.Helper()
+	catalog, err := newDemoCatalog("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sessions, err := auth.New("", "viewer-test-password", "editor-test-password", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return newMux(path, catalog, sessions)
 }

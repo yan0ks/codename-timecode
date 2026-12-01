@@ -1,0 +1,454 @@
+const byId = (id) => document.getElementById(id);
+const video = byId("video");
+const loginForm = byId("login-form");
+const submitForm = byId("submit-form");
+const loginDialog = byId("login-dialog");
+const submitDialog = byId("submit-dialog");
+const withdrawForm = byId("withdraw-form");
+const withdrawDialog = byId("withdraw-dialog");
+const tabs = Array.from(document.querySelectorAll("[data-view]"));
+const statuses = {pending: "На рассмотрении", published: "Опубликован", rejected: "Отклонён", withdrawn: "Снят с публикации"};
+const emptyTexts = {
+  published: "В подборке пока нет фрагментов.",
+  mine: "Здесь появятся твои заявки и решения редактора.",
+  pending: "Все заявки рассмотрены."
+};
+const state = {
+  user: null,
+  view: "published",
+  selected: null,
+  meta: null,
+  lists: {published: [], mine: [], pending: []}
+};
+const reviewing = new Set();
+let refreshVersion = 0;
+let activeRefresh;
+let updatingPage = false;
+let noticeTimer;
+let queuedSeek = null;
+
+async function request(path, method = "GET", payload) {
+  const options = {method, credentials: "same-origin", signal: AbortSignal.timeout(12000)};
+  if (payload !== undefined) {
+    options.headers = {"Content-Type": "application/json"};
+    options.body = JSON.stringify(payload);
+  }
+  const res = await fetch(path, options);
+  if (res.status === 204) return null;
+  const data = await res.json().catch(() => null);
+  if (!res.ok) {
+    const error = new Error(data?.error?.message || "Не удалось выполнить запрос.");
+    error.status = res.status;
+    throw error;
+  }
+  if (data === null) throw new Error("Сервер вернул ответ в неожиданном формате.");
+  return data;
+}
+
+function timecode(seconds) {
+  const value = Math.max(0, Math.floor(seconds));
+  return String(Math.floor(value / 60)).padStart(2, "0") + ":" + String(value % 60).padStart(2, "0");
+}
+
+function showMessage(message, isError = false) {
+  const notice = byId("notice");
+  clearTimeout(noticeTimer);
+  notice.textContent = message;
+  notice.dataset.error = String(isError);
+  notice.hidden = false;
+  noticeTimer = setTimeout(() => { notice.hidden = true; }, isError ? 7000 : 4000);
+}
+
+function showFormError(id, message = "") {
+  const target = byId(id);
+  target.textContent = message;
+  target.hidden = !message;
+}
+
+function setUser(user) {
+  refreshVersion++;
+  if (state.user?.id !== user?.id || state.user?.role !== user?.role) {
+    state.lists.mine = [];
+    state.lists.pending = [];
+    state.view = "published";
+    if (submitDialog.open) submitDialog.close();
+    if (withdrawDialog.open) withdrawDialog.close();
+  }
+  state.user = user;
+  byId("identity").textContent = user?.role === "editor" ? "Редактор" : "Зритель";
+  byId("identity").hidden = !user;
+  byId("login-open").hidden = Boolean(user);
+  byId("logout").hidden = !user;
+  byId("pending-count").textContent = state.lists.pending.length;
+  for (const tab of tabs) {
+    tab.hidden = (tab.dataset.view === "mine" && !user) ||
+      (tab.dataset.view === "pending" && user?.role !== "editor");
+  }
+  renderList();
+}
+
+async function syncUser() {
+  const previous = state.user;
+  let user = null;
+  try {
+    user = await request("/me");
+  } catch (error) {
+    if (error.status !== 401) throw error;
+  }
+  if (previous !== state.user || (previous?.id === user?.id && previous?.role === user?.role)) return false;
+  setUser(user);
+  return true;
+}
+
+function seek(seconds, id = null, updateURL = true) {
+  if (!state.meta || !Number.isInteger(seconds) || seconds < 0 || seconds >= state.meta.duration_seconds) return;
+  state.selected = id;
+  queuedSeek = seconds;
+  if (video.readyState >= 1) {
+    video.currentTime = seconds;
+    queuedSeek = null;
+  }
+  if (updateURL) {
+    const url = new URL(window.location.href);
+    url.searchParams.set("t", String(seconds));
+    history.replaceState(null, "", url);
+  }
+  updateSelection();
+}
+
+function updateSelection() {
+  for (const element of document.querySelectorAll("[data-fragment-id]")) {
+    if (element.dataset.fragmentId === state.selected) element.setAttribute("aria-current", "true");
+    else element.removeAttribute("aria-current");
+  }
+}
+
+function renderClock() {
+  const total = state.meta?.duration_seconds || 1;
+  byId("playhead-time").textContent = timecode(video.currentTime);
+  byId("playhead").style.setProperty("--position", Math.min(100, 100 * video.currentTime / total) + "%");
+}
+
+function renderTimeline() {
+  const segments = byId("timeline-segments");
+  segments.replaceChildren();
+  const total = state.meta.duration_seconds;
+  for (const item of state.lists.published) {
+    const segment = document.createElement("button");
+    segment.type = "button";
+    segment.className = "segment";
+    segment.dataset.fragmentId = item.id;
+    segment.style.setProperty("--start", 100 * item.start_seconds / total + "%");
+    segment.style.setProperty("--width", 100 * (item.end_seconds - item.start_seconds) / total + "%");
+    segment.title = timecode(item.start_seconds) + " · " + item.title;
+    segment.setAttribute("aria-label", segment.title);
+    segment.addEventListener("click", () => seek(item.start_seconds, item.id));
+    segments.append(segment);
+  }
+  updateSelection();
+}
+
+function button(label, classes, action) {
+  const element = document.createElement("button");
+  element.type = "button";
+  element.className = classes;
+  element.textContent = label;
+  element.addEventListener("click", action);
+  return element;
+}
+
+function renderList() {
+  for (const tab of tabs) tab.setAttribute("aria-pressed", String(tab.dataset.view === state.view));
+  const list = byId("fragment-list");
+  const isPublished = state.view === "published";
+  byId("search").hidden = !isPublished || state.lists.published.length === 0;
+  const filter = isPublished ? byId("fragment-search").value.trim().toLocaleLowerCase("ru") : "";
+  const items = state.lists[state.view].filter((item) => item.title.toLocaleLowerCase("ru").includes(filter));
+  list.replaceChildren();
+  if (!items.length) {
+    const empty = document.createElement("p");
+    empty.className = "empty";
+    empty.textContent = filter ? "По этому запросу ничего не найдено." : emptyTexts[state.view];
+    list.append(empty);
+    return;
+  }
+  for (const item of items) {
+    const row = document.createElement("div");
+    row.className = "fragment";
+    row.dataset.fragmentId = item.id;
+    const preview = button("", "fragment-preview", () => seek(item.start_seconds, item.id, item.status === "published"));
+    const time = document.createElement("span");
+    time.className = "fragment-time";
+    time.textContent = timecode(item.start_seconds) + "–" + timecode(item.end_seconds);
+    const title = document.createElement("span");
+    title.className = "fragment-title";
+    title.textContent = item.title;
+    preview.append(time, title);
+    row.append(preview);
+    if (state.view === "mine") {
+      const status = document.createElement("span");
+      status.className = "status";
+      status.dataset.state = item.status;
+      status.textContent = statuses[item.status] || item.status;
+      row.append(status);
+    } else if (state.view === "published") {
+      const copy = button("Ссылка", "button copy compact", () => copyLink(item.start_seconds));
+      copy.setAttribute("aria-label", "Скопировать ссылку на " + item.title);
+      row.append(copy);
+      if (state.user?.role === "editor") {
+        const actions = document.createElement("div");
+        actions.className = "fragment-actions";
+        actions.append(
+          button("Редактировать", "button secondary compact", () => openFragmentForm(item)),
+          button("Снять с публикации", "button secondary compact", () => openWithdraw(item))
+        );
+        row.append(actions);
+      }
+    } else {
+      const actions = document.createElement("div");
+      actions.className = "fragment-actions";
+      const approve = button("Принять", "button primary compact", () => review(item.id, "approve"));
+      const reject = button("Отклонить", "button secondary compact", () => review(item.id, "reject"));
+      approve.disabled = reject.disabled = reviewing.has(item.id);
+      actions.append(approve, reject);
+      row.append(actions);
+    }
+    list.append(row);
+  }
+  updateSelection();
+}
+
+async function copyLink(seconds) {
+  const link = new URL(window.location.href);
+  link.searchParams.set("t", String(seconds));
+  try {
+    await navigator.clipboard.writeText(link.href);
+    showMessage("Ссылка на " + timecode(seconds) + " скопирована.");
+  } catch {
+    showMessage(link.href);
+  }
+}
+
+async function refresh(retry = true) {
+  const version = ++refreshVersion;
+  const user = state.user;
+  const base = "/videos/1/fragments?status=";
+  try {
+    const [published, mine, pending] = await Promise.all([
+      request(base + "published"),
+      user ? request(base + "mine") : [],
+      user?.role === "editor" ? request(base + "pending") : []
+    ]);
+    if (version !== refreshVersion) return;
+    const next = {published, mine, pending};
+    const timelineChanged = JSON.stringify(next.published) !== JSON.stringify(state.lists.published);
+    const listChanged = JSON.stringify(next[state.view]) !== JSON.stringify(state.lists[state.view]);
+    state.lists = next;
+    byId("pending-count").textContent = pending.length;
+    if (timelineChanged) renderTimeline();
+    if (listChanged) renderList();
+  } catch (error) {
+    if (version !== refreshVersion) return;
+    if (retry && user && (error.status === 401 || error.status === 403) && await syncUser()) {
+      return refresh(false);
+    }
+    throw error;
+  }
+}
+
+async function refreshQuietly(force = false) {
+  if (!state.meta || (activeRefresh && !force)) return;
+  const current = refresh();
+  activeRefresh = current;
+  try {
+    await current;
+  } catch (error) {
+    showMessage(error.message, true);
+  } finally {
+    if (activeRefresh === current) activeRefresh = null;
+  }
+}
+
+async function review(id, decision) {
+  if (reviewing.has(id)) return;
+  reviewing.add(id);
+  renderList();
+  try {
+    await request("/fragments/" + encodeURIComponent(id) + "/review", "PATCH", {decision});
+    showMessage(decision === "approve" ? "Фрагмент опубликован." : "Заявка отклонена.");
+  } catch (error) {
+    showMessage(error.message, true);
+  } finally {
+    reviewing.delete(id);
+    renderList();
+    await refreshQuietly(true);
+  }
+}
+
+function openLogin() {
+  showFormError("login-error");
+  loginDialog.showModal();
+}
+
+function openFragmentForm(item = null) {
+  if (!state.user) {
+    openLogin();
+    return;
+  }
+  if (!state.meta) return;
+  const total = state.meta.duration_seconds;
+  const start = item?.start_seconds ?? Math.min(Math.floor(video.currentTime), total - 1);
+  submitForm.reset();
+  submitForm.dataset.fragmentId = item?.id ?? "";
+  byId("submit-title").textContent = item ? "Редактировать фрагмент" : "Предложить фрагмент";
+  byId("submit-action").textContent = item ? "Сохранить изменения" : "Отправить редактору";
+  submitForm.elements.start_seconds.max = total - 1;
+  submitForm.elements.end_seconds.max = total;
+  submitForm.elements.start_seconds.value = start;
+  submitForm.elements.end_seconds.value = item?.end_seconds ?? Math.min(start + 10, total);
+  submitForm.elements.title.value = item?.title ?? "";
+  showFormError("submit-error");
+  submitDialog.showModal();
+}
+
+function openWithdraw(item) {
+  withdrawForm.dataset.fragmentId = item.id;
+  byId("withdraw-fragment").textContent = "«" + item.title + "»";
+  showFormError("withdraw-error");
+  withdrawDialog.showModal();
+}
+
+byId("login-open").addEventListener("click", openLogin);
+byId("fragment-search").addEventListener("input", renderList);
+byId("logout").addEventListener("click", async () => {
+  try {
+    await request("/logout", "POST");
+    setUser(null);
+    await refreshQuietly(true);
+  } catch (error) {
+    showMessage(error.message, true);
+  }
+});
+byId("submit-open").addEventListener("click", () => openFragmentForm());
+for (const tab of tabs) {
+  tab.addEventListener("click", () => {
+    state.view = tab.dataset.view;
+    renderList();
+  });
+}
+for (const close of document.querySelectorAll("[data-close]")) {
+  close.addEventListener("click", () => close.closest("dialog").close());
+}
+
+loginForm.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const submit = event.submitter;
+  submit.disabled = true;
+  showFormError("login-error");
+  try {
+    const input = Object.fromEntries(new FormData(loginForm));
+    setUser(await request("/login", "POST", input));
+    loginForm.reset();
+    loginDialog.close();
+    await refreshQuietly(true);
+  } catch (error) {
+    showFormError("login-error", error.message);
+  } finally {
+    submit.disabled = false;
+  }
+});
+
+submitForm.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const submit = event.submitter;
+  submit.disabled = true;
+  showFormError("submit-error");
+  try {
+    const input = Object.fromEntries(new FormData(submitForm));
+    const id = submitForm.dataset.fragmentId;
+    const data = {
+      start_seconds: Number(input.start_seconds),
+      end_seconds: Number(input.end_seconds),
+      title: input.title
+    };
+    if (id) await request("/fragments/" + encodeURIComponent(id), "PATCH", data);
+    else await request("/videos/1/fragments", "POST", data);
+    submitDialog.close();
+    if (!id && state.user) {
+      state.view = "mine";
+      renderList();
+    }
+    showMessage(id ? "Изменения сохранены." : "Заявка отправлена редактору.");
+    await refreshQuietly(true);
+  } catch (error) {
+    showFormError("submit-error", error.message);
+  } finally {
+    submit.disabled = false;
+  }
+});
+
+withdrawForm.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const submit = event.submitter;
+  submit.disabled = true;
+  showFormError("withdraw-error");
+  const id = withdrawForm.dataset.fragmentId;
+  try {
+    await request("/fragments/" + encodeURIComponent(id), "DELETE");
+    withdrawDialog.close();
+    if (state.selected === id) state.selected = null;
+    showMessage("Фрагмент снят с публикации.");
+    await refreshQuietly(true);
+  } catch (error) {
+    showFormError("withdraw-error", error.message);
+  } finally {
+    submit.disabled = false;
+  }
+});
+
+video.addEventListener("error", () => { byId("media-error").hidden = false; });
+video.addEventListener("timeupdate", renderClock);
+video.addEventListener("loadedmetadata", () => {
+  if (queuedSeek !== null) {
+    video.currentTime = queuedSeek;
+    queuedSeek = null;
+  }
+  renderClock();
+});
+
+async function loadVideo() {
+  state.meta = await request("/videos/1");
+  byId("video-title").textContent = state.meta.title;
+  byId("video-duration").textContent = timecode(state.meta.duration_seconds);
+  video.src = state.meta.url;
+  for (let i = 0; i <= 4; i++) {
+    const tick = document.createElement("span");
+    tick.textContent = timecode(i * state.meta.duration_seconds / 4);
+    byId("ticks").append(tick);
+  }
+  const time = new URLSearchParams(location.search).get("t");
+  if (time !== null) seek(Number(time), null, false);
+}
+
+async function updatePage() {
+  if (updatingPage) return;
+  updatingPage = true;
+  try {
+    if (!state.meta) await loadVideo();
+    const userChanged = await syncUser();
+    await refreshQuietly(userChanged);
+  } catch (error) {
+    showMessage(error.message, true);
+  } finally {
+    updatingPage = false;
+  }
+}
+
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "visible") updatePage();
+});
+setInterval(() => {
+  if (document.visibilityState === "visible") updatePage();
+}, 5000);
+renderList();
+updatePage();
