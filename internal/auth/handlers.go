@@ -43,9 +43,9 @@ func (h *Handler) Login(w http.ResponseWriter, r *http.Request) {
 	}
 
 	http.SetCookie(w, &http.Cookie{
-		Name:     "session_id",
+		Name:     sessionCookieName,
 		Value:    sessionID,
-		Expires:  time.Now().Add(24 * time.Hour),
+		Expires:  time.Now().Add(sessionTTL),
 		HttpOnly: true,
 		SameSite: http.SameSiteLaxMode,
 		Path:     "/",
@@ -58,13 +58,13 @@ func (h *Handler) Login(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) Logout(w http.ResponseWriter, r *http.Request) {
-	cookie, err := r.Cookie("session_id")
+	cookie, err := r.Cookie(sessionCookieName)
 	if err == nil {
 		h.svc.Logout(cookie.Value)
 	}
 
 	http.SetCookie(w, &http.Cookie{
-		Name:     "session_id",
+		Name:     sessionCookieName,
 		Value:    "",
 		MaxAge:   -1,
 		HttpOnly: true,

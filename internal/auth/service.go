@@ -2,12 +2,16 @@ package auth
 
 import (
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"time"
 
 	"github.com/yan0ks/codename-timecode/internal/entity"
 	"golang.org/x/crypto/bcrypt"
 )
+
+const sessionTTL = 12 * time.Hour
+const sessionCookieName = "timecode_session"
 
 type Repository interface {
 	GetUserByLogin(login string) (entity.User, error)
@@ -19,10 +23,11 @@ type Repository interface {
 
 type Service struct {
 	repo Repository
+	now  func() time.Time
 }
 
 func NewService(repo Repository) *Service {
-	return &Service{repo: repo}
+	return &Service{repo: repo, now: time.Now}
 }
 
 func (s *Service) Login(login, password string) (entity.Principal, string, error) {
@@ -43,9 +48,9 @@ func (s *Service) Login(login, password string) (entity.Principal, string, error
 	sessionID := hex.EncodeToString(b)
 
 	session := entity.Session{
-		ID:        sessionID,
+		ID:        sessionKey(sessionID),
 		UserID:    user.ID,
-		ExpiresAt: time.Now().Add(24 * time.Hour),
+		ExpiresAt: s.now().Add(sessionTTL),
 	}
 	if err := s.repo.CreateSession(session); err != nil {
 		return entity.Principal{}, "", err
@@ -56,13 +61,17 @@ func (s *Service) Login(login, password string) (entity.Principal, string, error
 }
 
 func (s *Service) GetUserBySessionID(sessionID string) (entity.Principal, error) {
-	session, err := s.repo.GetSessionByID(sessionID)
+	if len(sessionID) != 64 {
+		return entity.Principal{}, entity.ErrUnauthorized
+	}
+	key := sessionKey(sessionID)
+	session, err := s.repo.GetSessionByID(key)
 	if err != nil {
 		return entity.Principal{}, entity.ErrUnauthorized
 	}
 
-	if !session.ExpiresAt.After(time.Now()) {
-		_ = s.repo.DeleteSession(sessionID)
+	if !session.ExpiresAt.After(s.now()) {
+		_ = s.repo.DeleteSession(key)
 		return entity.Principal{}, entity.ErrUnauthorized
 	}
 
@@ -74,5 +83,10 @@ func (s *Service) GetUserBySessionID(sessionID string) (entity.Principal, error)
 }
 
 func (s *Service) Logout(sessionID string) {
-	_ = s.repo.DeleteSession(sessionID)
+	_ = s.repo.DeleteSession(sessionKey(sessionID))
+}
+
+func sessionKey(token string) string {
+	digest := sha256.Sum256([]byte(token))
+	return hex.EncodeToString(digest[:])
 }
