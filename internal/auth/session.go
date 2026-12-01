@@ -9,6 +9,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/yan0ks/codename-timecode/internal/entity"
@@ -81,7 +82,7 @@ func demoAccounts(viewerPassword, editorPassword string) (map[string]account, er
 }
 
 func (s *Service) authenticate(ctx context.Context, login, password string) (Principal, bool, error) {
-	if len(password) > 128 {
+	if len(password) > 128 || strings.ContainsRune(login, 0) {
 		return Principal{}, false, nil
 	}
 	entry, exists, err := s.repo.account(ctx, login)
