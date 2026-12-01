@@ -151,7 +151,7 @@ func writeError(w http.ResponseWriter, r *http.Request, err error) {
 		status, code = http.StatusForbidden, "editor_required"
 	case errors.Is(err, errFragmentForbidden):
 		status, code = http.StatusForbidden, "fragment_forbidden"
-	case errors.Is(err, errVideoNotFound):
+	case errors.Is(err, ErrVideoNotFound):
 		status, code = http.StatusNotFound, "video_not_found"
 	case errors.Is(err, errFragmentNotFound):
 		status, code = http.StatusNotFound, "fragment_not_found"
