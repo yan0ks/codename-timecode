@@ -96,7 +96,7 @@ func TestPostgresConcurrentModeration(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		app := newMux("", entry.catalog, sessions)
+		app := newMux("", "", entry.catalog, sessions)
 		cookie := logIn(t, app, editor.ID)
 		go func(app http.Handler, path string, cookie *http.Cookie) {
 			<-start
@@ -135,7 +135,7 @@ func TestPostgresSessionAcrossInstances(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	legacyCookie := logIn(t, newMux("", catalog, legacy), "editor")
+	legacyCookie := logIn(t, newMux("", "", catalog, legacy), "editor")
 	firstDB := postgresTestDB(t, dsn)
 	first, err := auth.NewPostgres(ctx, firstDB, path, "viewer-test-password", "editor-test-password", false)
 	if err != nil {
@@ -146,7 +146,7 @@ func TestPostgresSessionAcrossInstances(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	appA, appB := newMux("", catalog, first), newMux("", catalog, second)
+	appA, appB := newMux("", "", catalog, first), newMux("", "", catalog, second)
 	assertStatus(t, request(appB, "GET", "/me", "", legacyCookie), 200)
 	cookie := logIn(t, appA, "editor")
 	me := request(appB, "GET", "/me", "", cookie)
@@ -167,4 +167,23 @@ func TestPostgresSessionAcrossInstances(t *testing.T) {
 		t.Fatal(err)
 	}
 	assertStatus(t, request(appA, "GET", "/me", "", legacyCookie), 401)
+}
+
+func TestPostgresVideoUpload(t *testing.T) {
+	dsn := postgresTestURL(t)
+	videoDir := t.TempDir()
+	testVideoUpload(t, func() http.Handler {
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		db := postgresTestDB(t, dsn)
+		catalog, err := newPostgresDemoCatalog(ctx, db, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		sessions, err := auth.NewPostgres(ctx, db, "", "viewer-test-password", "editor-test-password", false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return newMux("", videoDir, catalog, sessions)
+	})
 }

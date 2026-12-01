@@ -21,6 +21,7 @@ type fragmentInput struct {
 
 func RegisterRoutes(mux *http.ServeMux, catalog *Catalog) {
 	h := handler{catalog: catalog}
+	mux.HandleFunc("GET /videos", h.listVideos)
 	mux.HandleFunc("GET /videos/{id}", h.getVideo)
 	mux.HandleFunc("GET /videos/{id}/fragments", h.listFragments)
 	mux.HandleFunc("POST /videos/{id}/fragments", h.submitFragment)
@@ -28,6 +29,15 @@ func RegisterRoutes(mux *http.ServeMux, catalog *Catalog) {
 	mux.HandleFunc("PATCH /fragments/{id}/review", h.reviewFragment)
 	mux.HandleFunc("PATCH /fragments/{id}", h.editFragment)
 	mux.HandleFunc("DELETE /fragments/{id}", h.withdrawFragment)
+}
+
+func (h handler) listVideos(w http.ResponseWriter, r *http.Request) {
+	videos, err := h.catalog.Videos(r.Context())
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	webapi.JSON(w, http.StatusOK, videos)
 }
 
 func (h handler) getVideo(w http.ResponseWriter, r *http.Request) {

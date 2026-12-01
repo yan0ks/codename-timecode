@@ -182,14 +182,16 @@ func testApp(t *testing.T, dataFile string) http.Handler {
 		t.Fatal(err)
 	}
 	var sessionFile string
+	var videoDir string
 	if dataFile != "" {
 		sessionFile = filepath.Join(filepath.Dir(dataFile), "sessions.json")
+		videoDir = filepath.Join(filepath.Dir(dataFile), "videos")
 	}
 	sessions, err := auth.New(sessionFile, "viewer-test-password", "editor-test-password", false)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return newMux("", catalog, sessions)
+	return newMux("", videoDir, catalog, sessions)
 }
 
 func logIn(t *testing.T, app http.Handler, role string) *http.Cookie {

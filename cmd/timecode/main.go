@@ -29,6 +29,7 @@ func main() {
 
 func run(ctx context.Context) error {
 	dataDir := env("TIMECODE_DATA_DIR", "data")
+	videoDir := env("TIMECODE_VIDEO_DIR", filepath.Join(dataDir, "videos"))
 	startup, cancelStartup := context.WithTimeout(ctx, 15*time.Second)
 	defer cancelStartup()
 	var db *sql.DB
@@ -56,7 +57,7 @@ func run(ctx context.Context) error {
 	cancelStartup()
 	server := &http.Server{
 		Addr:              env("TIMECODE_ADDR", "localhost:8080"),
-		Handler:           newMux(os.Getenv("TIMECODE_VIDEO_FILE"), catalog, sessions),
+		Handler:           newMux(os.Getenv("TIMECODE_VIDEO_FILE"), videoDir, catalog, sessions),
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       15 * time.Second,
 		WriteTimeout:      60 * time.Second,

@@ -68,6 +68,14 @@ func (c *Catalog) Video(ctx context.Context, id string) (Video, error) {
 	return c.repo.video(ctx, id)
 }
 
+func (c *Catalog) Videos(ctx context.Context) ([]Video, error) {
+	return c.repo.listVideos(ctx)
+}
+
+func (c *Catalog) AddVideo(ctx context.Context, video Video) error {
+	return c.repo.addVideo(ctx, video)
+}
+
 func (c *Catalog) Fragment(ctx context.Context, id string, user auth.Principal) (Fragment, error) {
 	item, err := c.repo.fragment(ctx, id)
 	if err != nil {

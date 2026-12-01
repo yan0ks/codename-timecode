@@ -88,6 +88,60 @@
         }
       }
     },
+    "/videos": {
+      "get": {
+        "tags": ["Видео"],
+        "operationId": "listVideos",
+        "summary": "Получить публичный каталог видео",
+        "responses": {
+          "200": {
+            "description": "Видео из каталога",
+            "content": { "application/json": { "schema": { "type": "array", "items": { "$ref": "#/components/schemas/Video" } } } }
+          },
+          "500": { "$ref": "#/components/responses/InternalError" }
+        }
+      },
+      "post": {
+        "tags": ["Видео"],
+        "operationId": "uploadVideo",
+        "summary": "Добавить видео в каталог",
+        "description": "Доступно редактору. Передай файл MP4 размером до 100 МиБ как тело запроса.",
+        "security": [{ "session": [] }],
+        "parameters": [{
+          "name": "title",
+          "in": "query",
+          "required": true,
+          "schema": { "type": "string", "minLength": 1, "maxLength": 160 }
+        }],
+        "requestBody": {
+          "required": true,
+          "content": { "video/mp4": { "schema": { "type": "string", "format": "binary" } } }
+        },
+        "responses": {
+          "201": {
+            "description": "Видео загружено и доступно в каталоге",
+            "headers": { "Location": { "schema": { "type": "string" } } },
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Video" } } }
+          },
+          "400": {
+            "description": "Недопустимое название или файл MP4 (invalid_title или invalid_mp4)",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } } }
+          },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "413": {
+            "description": "Файл больше 100 МиБ (body_too_large)",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } } }
+          },
+          "415": {
+            "description": "Ожидается Content-Type video/mp4 (unsupported_media_type)",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } } }
+          },
+          "500": { "$ref": "#/components/responses/InternalError" },
+          "503": { "$ref": "#/components/responses/Timeout" }
+        }
+      }
+    },
     "/videos/{id}": {
       "parameters": [{ "$ref": "#/components/parameters/VideoID" }],
       "get": {
@@ -100,11 +154,12 @@
         }
       }
     },
-    "/videos/1/media": {
+    "/videos/{id}/media": {
+      "parameters": [{ "$ref": "#/components/parameters/VideoID" }],
       "get": {
         "tags": ["Видео"],
-        "operationId": "getDemoMedia",
-        "summary": "Получить MP4 демо-видео",
+        "operationId": "getVideoMedia",
+        "summary": "Получить MP4 выбранного видео",
         "parameters": [{
           "name": "Range",
           "in": "header",
