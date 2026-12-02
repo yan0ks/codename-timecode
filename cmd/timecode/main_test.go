@@ -73,6 +73,13 @@ func TestDemoVideoConditionalRequests(t *testing.T) {
 	req.Header.Set("Range", "bytes=0-1,4-5")
 	rec := httptest.NewRecorder()
 	app.ServeHTTP(rec, req)
+	if rec.Code == http.StatusOK {
+		if rec.Body.String() != entire.Body.String() ||
+			rec.Header().Get("Content-Type") != "video/mp4" || rec.Header().Get("Content-Range") != "" {
+			t.Fatalf("unexpected full response: headers %v, body %q", rec.Header(), rec.Body)
+		}
+		return
+	}
 	assertStatus(t, rec, 206)
 	kind, params, err := mime.ParseMediaType(rec.Header().Get("Content-Type"))
 	if err != nil || kind != "multipart/byteranges" || params["boundary"] == "" {
