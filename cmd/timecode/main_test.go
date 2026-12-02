@@ -1,6 +1,9 @@
 package main
 
 import (
+	"io"
+	"mime"
+	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -28,6 +31,66 @@ func TestDemoVideoRange(t *testing.T) {
 	}
 	if got := rec.Result().Header.Get("Content-Type"); got != "video/mp4" {
 		t.Errorf("Content-Type = %q, want video/mp4", got)
+	}
+}
+
+func TestDemoVideoConditionalRequests(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "video.mp4")
+	if err := os.WriteFile(path, []byte("abcdefgh"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	app := mediaTestApp(t, path)
+	entire := request(app, "GET", "/videos/1/media", "", nil)
+	assertStatus(t, entire, 200)
+	lastModified := entire.Header().Get("Last-Modified")
+	if lastModified == "" || entire.Body.String() != "abcdefgh" {
+		t.Fatalf("unexpected media response: %q, Last-Modified %q", entire.Body, lastModified)
+	}
+	for _, tc := range []struct {
+		header, value string
+		status        int
+	}{
+		{"If-Modified-Since", lastModified, 304},
+		{"If-Unmodified-Since", "Sat, 01 Jan 2000 00:00:00 GMT", 412},
+		{"Range", "bytes=10-20", 416},
+	} {
+		req := httptest.NewRequest("GET", "/videos/1/media", nil)
+		req.Header.Set(tc.header, tc.value)
+		rec := httptest.NewRecorder()
+		app.ServeHTTP(rec, req)
+		assertStatus(t, rec, tc.status)
+		if tc.status == 416 {
+			kind, _, _ := mime.ParseMediaType(rec.Header().Get("Content-Type"))
+			if kind != "text/plain" || rec.Header().Get("Content-Range") != "bytes */8" {
+				t.Fatalf("invalid range response headers: %v", rec.Header())
+			}
+		} else if rec.Body.Len() != 0 {
+			t.Fatalf("status %d returned unexpected body: %q", tc.status, rec.Body)
+		}
+	}
+
+	req := httptest.NewRequest("GET", "/videos/1/media", nil)
+	req.Header.Set("Range", "bytes=0-1,4-5")
+	rec := httptest.NewRecorder()
+	app.ServeHTTP(rec, req)
+	assertStatus(t, rec, 206)
+	kind, params, err := mime.ParseMediaType(rec.Header().Get("Content-Type"))
+	if err != nil || kind != "multipart/byteranges" || params["boundary"] == "" {
+		t.Fatalf("unexpected multipart Content-Type: %q (%v)", rec.Header().Get("Content-Type"), err)
+	}
+	parts := multipart.NewReader(rec.Body, params["boundary"])
+	for _, expected := range []struct{ contentRange, data string }{{"bytes 0-1/8", "ab"}, {"bytes 4-5/8", "ef"}} {
+		part, err := parts.NextPart()
+		if err != nil {
+			t.Fatal(err)
+		}
+		data, err := io.ReadAll(part)
+		if err != nil || part.Header.Get("Content-Range") != expected.contentRange || string(data) != expected.data {
+			t.Fatalf("unexpected range %q with body %q: %v", part.Header.Get("Content-Range"), data, err)
+		}
+	}
+	if _, err := parts.NextPart(); err != io.EOF {
+		t.Fatalf("unexpected extra response part: %v", err)
 	}
 }
 

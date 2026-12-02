@@ -3,7 +3,7 @@
   "info": {
     "title": "Timecode API",
     "version": "1.0.0",
-    "description": "API для просмотра видео, подачи заявок и модерации фрагментов. Чтобы проверить закрытые операции, выполни POST /login на этой странице или войди в Timecode в том же браузере. Браузер автоматически отправит cookie timecode_session. Каждый ответ содержит заголовок X-Request-ID. Ошибки API содержат тот же идентификатор в error.request_id."
+    "description": "API для просмотра видео, подачи заявок и модерации фрагментов. Чтобы проверить закрытые операции, выполни POST /login на этой странице или войди в Timecode в том же браузере. Браузер автоматически отправит cookie timecode_session. Каждый ответ содержит заголовок X-Request-ID. JSON-ошибки содержат тот же идентификатор в error.request_id. При недопустимом диапазоне файловый обработчик возвращает текст."
   },
   "servers": [{ "url": "/" }],
   "tags": [
@@ -19,7 +19,9 @@
         "operationId": "getHealth",
         "summary": "Проверить запуск сервиса",
         "responses": {
-          "200": { "description": "Сервис отвечает", "content": { "text/plain": { "schema": { "type": "string", "example": "ok" } } } }
+          "200": { "description": "Сервис отвечает", "content": { "text/plain": { "schema": { "type": "string", "example": "ok" } } } },
+          "500": { "$ref": "#/components/responses/InternalError" },
+          "503": { "$ref": "#/components/responses/Timeout" }
         }
       }
     },
@@ -57,7 +59,8 @@
           "413": { "$ref": "#/components/responses/EntityTooLarge" },
           "415": { "$ref": "#/components/responses/UnsupportedMedia" },
           "429": { "description": "Слишком много одновременных попыток входа (too_many_attempts)", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } } } },
-          "500": { "$ref": "#/components/responses/InternalError" }
+          "500": { "$ref": "#/components/responses/InternalError" },
+          "503": { "$ref": "#/components/responses/Timeout" }
         }
       }
     },
@@ -69,7 +72,9 @@
         "security": [{ "session": [] }],
         "responses": {
           "200": { "description": "Текущий участник и роль", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Principal" } } } },
-          "401": { "$ref": "#/components/responses/Unauthorized" }
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "500": { "$ref": "#/components/responses/InternalError" },
+          "503": { "$ref": "#/components/responses/Timeout" }
         }
       }
     },
@@ -84,7 +89,8 @@
             "headers": { "Set-Cookie": { "description": "Удаляет cookie timecode_session", "schema": { "type": "string" } } }
           },
           "403": { "$ref": "#/components/responses/Forbidden" },
-          "500": { "$ref": "#/components/responses/InternalError" }
+          "500": { "$ref": "#/components/responses/InternalError" },
+          "503": { "$ref": "#/components/responses/Timeout" }
         }
       }
     },
@@ -98,7 +104,8 @@
             "description": "Видео из каталога",
             "content": { "application/json": { "schema": { "type": "array", "items": { "$ref": "#/components/schemas/Video" } } } }
           },
-          "500": { "$ref": "#/components/responses/InternalError" }
+          "500": { "$ref": "#/components/responses/InternalError" },
+          "503": { "$ref": "#/components/responses/Timeout" }
         }
       },
       "post": {
@@ -124,7 +131,7 @@
             "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Video" } } }
           },
           "400": {
-            "description": "Недопустимое название или файл MP4 (invalid_title или invalid_mp4)",
+            "description": "Недопустимое название или файл MP4 (invalid_title или invalid_mp4) либо ошибка чтения тела (invalid_upload_body)",
             "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } } }
           },
           "401": { "$ref": "#/components/responses/Unauthorized" },
@@ -150,7 +157,9 @@
         "summary": "Получить данные видео",
         "responses": {
           "200": { "description": "Видео найдено", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Video" } } } },
-          "404": { "$ref": "#/components/responses/NotFound" }
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "500": { "$ref": "#/components/responses/InternalError" },
+          "503": { "$ref": "#/components/responses/Timeout" }
         }
       }
     },
@@ -160,24 +169,50 @@
         "tags": ["Видео"],
         "operationId": "getVideoMedia",
         "summary": "Получить MP4 выбранного видео",
-        "parameters": [{
-          "name": "Range",
-          "in": "header",
-          "description": "Запрашиваемый диапазон байтов",
-          "schema": { "type": "string", "example": "bytes=0-15" }
-        }],
+        "parameters": [
+          {
+            "name": "Range",
+            "in": "header",
+            "description": "Один или несколько диапазонов байтов",
+            "schema": { "type": "string", "example": "bytes=0-15" }
+          },
+          {
+            "name": "If-Modified-Since",
+            "in": "header",
+            "description": "Дата из Last-Modified. Если файл с этой даты не менялся, возвращается 304.",
+            "schema": { "type": "string" }
+          },
+          {
+            "name": "If-Unmodified-Since",
+            "in": "header",
+            "description": "Если файл изменился после указанной даты, возвращается 412.",
+            "schema": { "type": "string" }
+          }
+        ],
         "responses": {
           "200": { "description": "Весь файл MP4", "content": { "video/mp4": { "schema": { "type": "string", "format": "binary" } } } },
           "206": {
-            "description": "Запрошенная часть MP4",
-            "headers": { "Content-Range": { "schema": { "type": "string", "example": "bytes 0-15/32521280" } } },
-            "content": { "video/mp4": { "schema": { "type": "string", "format": "binary" } } }
+            "description": "Один диапазон возвращается как video/mp4. При нескольких диапазонах Content-Range указан внутри каждой части.",
+            "headers": {
+              "Content-Range": {
+                "description": "Присутствует в заголовках ответа для одного диапазона.",
+                "schema": { "type": "string", "example": "bytes 0-15/32521280" }
+              }
+            },
+            "content": {
+              "video/mp4": { "schema": { "type": "string", "format": "binary" } },
+              "multipart/byteranges": { "schema": { "type": "string", "format": "binary" } }
+            }
           },
           "304": { "description": "Файл не изменился, ответ на условный запрос" },
           "404": { "$ref": "#/components/responses/NotFound" },
           "412": { "description": "Условие запроса для файла не выполнено" },
-          "416": { "description": "Диапазон байтов недоступен; файловый обработчик возвращает текст", "content": { "text/plain": { "schema": { "type": "string" } } } },
-          "500": { "$ref": "#/components/responses/InternalError" }
+          "416": {
+            "description": "Некорректный диапазон или диапазон за пределами файла",
+            "content": { "text/plain": { "schema": { "type": "string" } } }
+          },
+          "500": { "$ref": "#/components/responses/InternalError" },
+          "503": { "$ref": "#/components/responses/Timeout" }
         }
       }
     },

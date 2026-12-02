@@ -40,23 +40,28 @@ func TestAPIErrorFormat(t *testing.T) {
 			}
 			rec := httptest.NewRecorder()
 			app.ServeHTTP(rec, req)
-			assertStatus(t, rec, tc.status)
-			var response struct {
-				Error struct {
-					Code      string `json:"code"`
-					Message   string `json:"message"`
-					RequestID string `json:"request_id"`
-				} `json:"error"`
-			}
-			decode(t, rec, &response)
-			got := response.Error
-			if got.Code != tc.code || got.Message == "" || got.RequestID == "" || got.RequestID != rec.Header().Get("X-Request-ID") {
-				t.Fatalf("unexpected error response: %+v, headers: %v", got, rec.Header())
-			}
+			assertAPIError(t, rec, tc.status, tc.code)
 			if tc.status == 405 && !strings.Contains(rec.Header().Get("Allow"), "PATCH") {
 				t.Fatalf("Allow header = %q", rec.Header().Get("Allow"))
 			}
 		})
+	}
+}
+
+func assertAPIError(t *testing.T, rec *httptest.ResponseRecorder, status int, code string) {
+	t.Helper()
+	assertStatus(t, rec, status)
+	var response struct {
+		Error struct {
+			Code      string `json:"code"`
+			Message   string `json:"message"`
+			RequestID string `json:"request_id"`
+		} `json:"error"`
+	}
+	decode(t, rec, &response)
+	got := response.Error
+	if got.Code != code || got.Message == "" || got.RequestID == "" || got.RequestID != rec.Header().Get("X-Request-ID") {
+		t.Fatalf("unexpected error response: %+v, headers: %v", got, rec.Header())
 	}
 }
 
@@ -95,11 +100,29 @@ func TestSwaggerDocumentIsServed(t *testing.T) {
 	spec := request(app, "GET", "/docs/openapi.json", "", nil)
 	assertStatus(t, spec, 200)
 	var document struct {
-		Version string                                `json:"openapi"`
-		Paths   map[string]map[string]json.RawMessage `json:"paths"`
+		Version string `json:"openapi"`
+		Paths   map[string]struct {
+			Delete json.RawMessage `json:"delete"`
+			Get    struct {
+				Responses map[string]struct {
+					Content map[string]json.RawMessage `json:"content"`
+				} `json:"responses"`
+			} `json:"get"`
+		} `json:"paths"`
 	}
 	decode(t, spec, &document)
-	if document.Version != "3.0.4" || len(document.Paths["/fragments/{id}"]["delete"]) == 0 {
+	if document.Version != "3.0.4" || len(document.Paths["/fragments/{id}"].Delete) == 0 {
 		t.Fatalf("missing the OpenAPI operation for withdrawal")
+	}
+	for _, path := range []string{"/videos", "/videos/{id}", "/videos/{id}/media"} {
+		for _, status := range []string{"500", "503"} {
+			if _, documented := document.Paths[path].Get.Responses[status]; !documented {
+				t.Errorf("GET %s does not document %s", path, status)
+			}
+		}
+	}
+	partial := document.Paths["/videos/{id}/media"].Get.Responses["206"].Content
+	if len(partial["video/mp4"]) == 0 || len(partial["multipart/byteranges"]) == 0 {
+		t.Error("GET media 206 must describe single and multiple ranges")
 	}
 }

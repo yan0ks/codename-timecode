@@ -7,6 +7,7 @@ import (
 	"errors"
 	"sort"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/yan0ks/codename-timecode/internal/auth"
 )
@@ -26,7 +27,7 @@ var (
 	errEditorRequired    = errors.New("Действие доступно редактору")
 	errFragmentForbidden = errors.New("Заявка доступна автору или редактору")
 	errInvalidBounds     = errors.New("Укажите целые секунды: 0 ≤ начало < конец ≤ длительность видео")
-	errInvalidTitle      = errors.New("Подпись должна содержать от 1 до 160 символов")
+	errInvalidTitle      = errors.New("Подпись должна содержать от 1 до 160 символов без U+0000")
 	errInvalidStatus     = errors.New("Допустимые статусы: published, pending, mine")
 	errInvalidDecision   = errors.New("Допустимые решения: approve, reject")
 	errAlreadyReviewed   = errors.New("По заявке уже принято решение")
@@ -65,6 +66,9 @@ func OpenCatalog(videos []Video, seed []Fragment, path string) (*Catalog, error)
 }
 
 func (c *Catalog) Video(ctx context.Context, id string) (Video, error) {
+	if !validID(id) {
+		return Video{}, ErrVideoNotFound
+	}
 	return c.repo.video(ctx, id)
 }
 
@@ -77,6 +81,9 @@ func (c *Catalog) AddVideo(ctx context.Context, video Video) error {
 }
 
 func (c *Catalog) Fragment(ctx context.Context, id string, user auth.Principal) (Fragment, error) {
+	if !validID(id) {
+		return Fragment{}, errFragmentNotFound
+	}
 	item, err := c.repo.fragment(ctx, id)
 	if err != nil {
 		return Fragment{}, err
@@ -166,6 +173,9 @@ func (c *Catalog) Review(ctx context.Context, id string, user auth.Principal, de
 	if decision != "approve" && decision != "reject" {
 		return Fragment{}, errInvalidDecision
 	}
+	if !validID(id) {
+		return Fragment{}, errFragmentNotFound
+	}
 	return c.repo.change(ctx, id, func(_ Video, item Fragment, items []Fragment) (Fragment, error) {
 		if item.Status != StatusPending {
 			return Fragment{}, errAlreadyReviewed
@@ -188,6 +198,9 @@ func (c *Catalog) EditPublished(ctx context.Context, id string, user auth.Princi
 	}
 	if start == nil && end == nil && title == nil {
 		return Fragment{}, errEmptyPatch
+	}
+	if !validID(id) {
+		return Fragment{}, errFragmentNotFound
 	}
 	return c.repo.change(ctx, id, func(video Video, item Fragment, items []Fragment) (Fragment, error) {
 		if item.Status != StatusPublished {
@@ -218,6 +231,9 @@ func (c *Catalog) WithdrawPublished(ctx context.Context, id string, user auth.Pr
 	if err := requireEditor(user); err != nil {
 		return err
 	}
+	if !validID(id) {
+		return errFragmentNotFound
+	}
 	_, err := c.repo.change(ctx, id, func(_ Video, item Fragment, _ []Fragment) (Fragment, error) {
 		if item.Status != StatusPublished {
 			return Fragment{}, errNotPublished
@@ -233,10 +249,14 @@ func validateFragment(video Video, start, end int, title string) (string, error)
 		return "", errInvalidBounds
 	}
 	title = strings.TrimSpace(title)
-	if title == "" || len([]rune(title)) > maxTitleLength {
+	if title == "" || strings.ContainsRune(title, 0) || utf8.RuneCountInString(title) > maxTitleLength {
 		return "", errInvalidTitle
 	}
 	return title, nil
+}
+
+func validID(id string) bool {
+	return id != "" && utf8.ValidString(id) && !strings.ContainsRune(id, 0)
 }
 
 func overlapsPublished(item Fragment, items []Fragment) bool {

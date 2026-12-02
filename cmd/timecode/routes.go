@@ -4,8 +4,11 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
+	"io"
 	"mime"
 	"net/http"
+	"os"
 	"time"
 
 	"github.com/yan0ks/codename-timecode/internal/apidocs"
@@ -20,6 +23,8 @@ const demoVideoID = "1"
 const videoURL = "/videos/" + demoVideoID + "/media"
 const maxUploadBytes = 100 << 20
 const uploadTimeout = 3 * time.Minute
+
+var errUploadBody = errors.New("read upload body")
 
 func newDemoCatalog(path string) (*fragments.Catalog, error) {
 	videos, seed := demoCatalogData()
@@ -119,7 +124,7 @@ func (h mediaHandler) uploadVideo(w http.ResponseWriter, r *http.Request) {
 	}
 	user, _ := auth.CurrentUser(r.Context())
 	r.Body = http.MaxBytesReader(w, r.Body, maxUploadBytes)
-	video, err := h.playback.Upload(r.Context(), user, r.URL.Query().Get("title"), r.Body)
+	video, err := h.playback.Upload(r.Context(), user, r.URL.Query().Get("title"), uploadBodyReader{r.Body})
 	var limit *http.MaxBytesError
 	switch {
 	case errors.Is(err, playback.ErrLoginRequired):
@@ -132,10 +137,26 @@ func (h mediaHandler) uploadVideo(w http.ResponseWriter, r *http.Request) {
 		webapi.Error(w, http.StatusBadRequest, "invalid_mp4", err.Error())
 	case errors.As(err, &limit):
 		webapi.Error(w, http.StatusRequestEntityTooLarge, "body_too_large", "Файл превышает 100 МиБ")
+	case errors.Is(err, errUploadBody) && r.Context().Err() == nil &&
+		!errors.Is(err, context.DeadlineExceeded) && !errors.Is(err, context.Canceled):
+		webapi.Error(w, http.StatusBadRequest, "invalid_upload_body", "Не удалось дочитать файл")
 	case err != nil:
 		webapi.InternalError(w, r, err)
 	default:
 		w.Header().Set("Location", "/videos/"+video.ID)
 		webapi.JSON(w, http.StatusCreated, video)
 	}
+}
+
+type uploadBodyReader struct{ io.Reader }
+
+func (r uploadBodyReader) Read(buffer []byte) (int, error) {
+	n, err := r.Reader.Read(buffer)
+	if err == nil || err == io.EOF {
+		return n, err
+	}
+	if errors.Is(err, os.ErrDeadlineExceeded) {
+		return n, fmt.Errorf("%w: %w", context.DeadlineExceeded, err)
+	}
+	return n, fmt.Errorf("%w: %w", errUploadBody, err)
 }
