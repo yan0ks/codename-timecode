@@ -22,16 +22,13 @@ func OpenPostgres(ctx context.Context, connection string) (*sql.DB, error) {
 	return db, nil
 }
 
-func InitPostgres(ctx context.Context, db *sql.DB, schema string, seed func(*sql.Tx) error) error {
+func SeedPostgres(ctx context.Context, db *sql.DB, seed func(*sql.Tx) error) error {
 	tx, err := db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
 	if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(12056, 1)`); err != nil {
-		return err
-	}
-	if _, err := tx.ExecContext(ctx, schema); err != nil {
 		return err
 	}
 	if err := seed(tx); err != nil {

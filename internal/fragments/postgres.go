@@ -3,14 +3,10 @@ package fragments
 import (
 	"context"
 	"database/sql"
-	_ "embed"
 	"errors"
 
 	"github.com/yan0ks/codename-timecode/internal/storage"
 )
-
-//go:embed schema.sql
-var schemaSQL string
 
 type postgresRepository struct {
 	db *sql.DB
@@ -22,7 +18,7 @@ const selectVideoSQL = `SELECT id, title, url, duration_seconds FROM videos`
 const insertVideoSQL = `INSERT INTO videos (id, title, url, duration_seconds) VALUES ($1, $2, $3, $4)`
 
 func OpenPostgresCatalog(ctx context.Context, db *sql.DB, videos []Video, seed []Fragment, legacyPath string) (*Catalog, error) {
-	err := storage.InitPostgres(ctx, db, schemaSQL, func(tx *sql.Tx) error {
+	err := storage.SeedPostgres(ctx, db, func(tx *sql.Tx) error {
 		added := make(map[string]bool)
 		for _, video := range videos {
 			result, err := tx.ExecContext(ctx, insertVideoSQL+` ON CONFLICT (id) DO NOTHING`, video.ID, video.Title, video.URL, video.DurationSeconds)

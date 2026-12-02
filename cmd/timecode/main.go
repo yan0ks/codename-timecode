@@ -40,6 +40,9 @@ func run(ctx context.Context) error {
 			return fmt.Errorf("open PostgreSQL: %w", err)
 		}
 		defer db.Close()
+		if err := storage.MigratePostgres(startup, db); err != nil {
+			return fmt.Errorf("migrate PostgreSQL: %w", err)
+		}
 	}
 	catalog, err := openDemoCatalog(startup, db, filepath.Join(dataDir, "fragments.json"))
 	if err != nil {
