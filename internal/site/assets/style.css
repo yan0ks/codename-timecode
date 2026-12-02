@@ -117,6 +117,7 @@ input::placeholder { color: #8797a9; }
 @media (max-width: 540px) {
   .topbar-inner, .workspace { width: calc(100% - 28px); }
   .topbar-inner { min-height: 60px; }
+  .account { flex-wrap: wrap; justify-content: flex-end; gap: 6px; padding-block: 8px; }
   .panel { padding: 13px; }
   .tab { padding-inline: 6px; }
   .workspace { padding-block: 26px; }

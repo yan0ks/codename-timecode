@@ -83,10 +83,20 @@ func openDemoCatalog(ctx context.Context, db *sql.DB, path string) (*fragments.C
 }
 
 func openAuth(ctx context.Context, db *sql.DB, path, viewerPassword, editorPassword string, secureCookies bool) (*auth.Service, error) {
+	var sessions *auth.Service
+	var err error
 	if db != nil {
-		return auth.NewPostgres(ctx, db, path, viewerPassword, editorPassword, secureCookies)
+		sessions, err = auth.NewPostgres(ctx, db, path, viewerPassword, editorPassword, secureCookies)
+	} else {
+		sessions, err = auth.New(path, viewerPassword, editorPassword, secureCookies)
 	}
-	return auth.New(path, viewerPassword, editorPassword, secureCookies)
+	if err != nil {
+		return nil, err
+	}
+	if os.Getenv("TIMECODE_ALLOW_PASSWORD_CHANGE") == "1" {
+		sessions.EnablePasswordChange()
+	}
+	return sessions, nil
 }
 
 func serve(ctx context.Context, listener net.Listener, server *http.Server) error {

@@ -1,6 +1,7 @@
 package auth
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"maps"
@@ -14,6 +15,7 @@ type repository interface {
 	account(context.Context, string) (account, bool, error)
 	principal(context.Context, string, time.Time) (Principal, bool, error)
 	replace(context.Context, string, string, session, time.Time, []byte) error
+	changePassword(context.Context, account, string, time.Time, passwordDigest) error
 	revoke(context.Context, string) error
 }
 
@@ -31,8 +33,8 @@ func passwordPath(sessionPath string) string {
 	return sessionPath + ".credentials"
 }
 
-func loadSessionPasswords(sessionPath string) (map[string]passwordDigest, error) {
-	var passwords map[string]passwordDigest
+func loadSessionPasswords(sessionPath string) (map[string]credentials, error) {
+	var passwords map[string]credentials
 	found, err := storage.LoadJSON(passwordPath(sessionPath), &passwords)
 	if err != nil {
 		return nil, err
@@ -53,33 +55,19 @@ func openJSONRepository(path string, logins []demoLogin) (*jsonRepository, error
 		return nil, err
 	}
 	accounts := make(map[string]account, len(logins))
-	passwords := make(map[string]passwordDigest, len(logins))
-	initialSessions := len(sessions)
+	passwords := make(map[string]credentials, len(logins))
 	passwordsChanged := false
 	for _, login := range logins {
-		digest, changed, err := previous[login.role].refresh(login.password)
+		updated, changed, err := previous[login.role].syncConfigured(login.password)
 		if err != nil {
 			return nil, err
 		}
-		passwords[login.role] = digest
-		accounts[login.role] = account{user: Principal{ID: login.role, Role: login.role}, passwordDigest: digest}
-		if changed {
-			passwordsChanged = true
-			for key, active := range sessions {
-				if active.UserID == login.role {
-					delete(sessions, key)
-				}
-			}
-		}
-	}
-	ctx := context.Background()
-	if len(sessions) != initialSessions {
-		if err := storage.SaveJSON(ctx, path, sessions); err != nil {
-			return nil, err
-		}
+		passwords[login.role] = updated
+		accounts[login.role] = account{user: Principal{ID: login.role, Role: login.role}, credentials: updated}
+		passwordsChanged = passwordsChanged || changed
 	}
 	if passwordsChanged {
-		if err := storage.SaveJSON(ctx, passwordPath(path), passwords); err != nil {
+		if err := storage.SaveJSON(context.Background(), passwordPath(path), passwords); err != nil {
 			return nil, err
 		}
 	}
@@ -98,35 +86,64 @@ func loadSessions(path string) (map[string]session, error) {
 }
 
 func (r *jsonRepository) account(ctx context.Context, login string) (account, bool, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
 	entry, exists := r.accounts[login]
 	return entry, exists, ctx.Err()
 }
 
 func (r *jsonRepository) principal(ctx context.Context, key string, now time.Time) (Principal, bool, error) {
 	r.mu.Lock()
-	active, exists := r.sessions[key]
-	r.mu.Unlock()
+	defer r.mu.Unlock()
 	if err := ctx.Err(); err != nil {
 		return Principal{}, false, err
 	}
-	if !exists || !active.ExpiresAt.After(now) {
+	active := r.sessions[key]
+	entry, exists := r.accounts[active.UserID]
+	if !exists || !active.ExpiresAt.After(now) || active.Version != entry.Version {
 		return Principal{}, false, nil
 	}
-	entry, exists := r.accounts[active.UserID]
-	return entry.user, exists, nil
+	return entry.user, true, nil
 }
 
-func (r *jsonRepository) replace(ctx context.Context, oldKey, key string, active session, now time.Time, _ []byte) error {
+func (r *jsonRepository) replace(ctx context.Context, oldKey, key string, active session, now time.Time, passwordHash []byte) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	entry, exists := r.accounts[active.UserID]
+	if !exists || !bytes.Equal(entry.Hash, passwordHash) {
+		return errCredentialsChanged
+	}
+	active.Version = entry.Version
 	next := make(map[string]session, len(r.sessions)+1)
 	for storedKey, item := range r.sessions {
-		if storedKey != oldKey && item.ExpiresAt.After(now) {
+		if storedKey != oldKey && item.ExpiresAt.After(now) && item.Version == r.accounts[item.UserID].Version {
 			next[storedKey] = item
 		}
 	}
 	next[key] = active
 	return r.save(ctx, next)
+}
+
+func (r *jsonRepository) changePassword(ctx context.Context, expected account, key string, now time.Time, digest passwordDigest) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	id := expected.user.ID
+	entry := r.accounts[id]
+	active := r.sessions[key]
+	if active.UserID != id || !active.ExpiresAt.After(now) || active.Version != entry.Version || !bytes.Equal(entry.Hash, expected.Hash) {
+		return errCredentialsChanged
+	}
+	entry.credentials = entry.credentials.withPassword(digest)
+	passwords := make(map[string]credentials, len(r.accounts))
+	for id, entry := range r.accounts {
+		passwords[id] = entry.credentials
+	}
+	passwords[id] = entry.credentials
+	if err := storage.SaveJSON(ctx, passwordPath(r.path), passwords); err != nil {
+		return err
+	}
+	r.accounts[id] = entry
+	return nil
 }
 
 func (r *jsonRepository) revoke(ctx context.Context, key string) error {

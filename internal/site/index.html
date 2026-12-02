@@ -16,6 +16,7 @@
         <a class="api-link" href="/docs">Swagger</a>
         <span id="identity" class="role" hidden></span>
         <button class="button secondary" id="login-open" type="button">Войти</button>
+        <button class="button secondary" id="password-open" type="button" hidden>Сменить пароль</button>
         <button class="button secondary" id="logout" type="button" hidden>Выйти</button>
       </div>
     </div>
@@ -82,6 +83,21 @@
       <label>Пароль <input name="password" type="password" autocomplete="current-password" required></label>
       <p class="message" id="login-error" role="alert" hidden></p>
       <button class="button primary wide" type="submit">Войти</button>
+    </form>
+  </dialog>
+
+  <dialog id="password-dialog" aria-labelledby="password-title">
+    <form id="password-form">
+      <div class="dialog-heading">
+        <h2 id="password-title">Сменить пароль</h2>
+        <button type="button" class="icon-button" data-close aria-label="Закрыть">×</button>
+      </div>
+      <label>Текущий пароль <input name="current_password" type="password" autocomplete="current-password" maxlength="128" required></label>
+      <label>Новый пароль <input name="new_password" type="password" autocomplete="new-password" maxlength="128" aria-describedby="password-length" required></label>
+      <label>Повтори новый пароль <input name="confirmation" type="password" autocomplete="new-password" maxlength="128" required></label>
+      <p class="dialog-copy" id="password-length">От 12 до 128 байт. После смены пароля войди заново на всех устройствах.</p>
+      <p class="message" id="password-error" role="alert" hidden></p>
+      <button class="button primary wide" id="password-save" type="submit">Сохранить пароль</button>
     </form>
   </dialog>
 
