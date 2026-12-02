@@ -13,12 +13,18 @@ import (
 
 type fragmentChange func(Video, Fragment, []Fragment) (Fragment, error)
 
+type fragmentFilter struct {
+	videoID  string
+	status   string
+	authorID string
+}
+
 type repository interface {
 	video(context.Context, string) (Video, error)
 	listVideos(context.Context) ([]Video, error)
 	addVideo(context.Context, Video) error
 	fragment(context.Context, string) (Fragment, error)
-	list(context.Context, string) ([]Fragment, error)
+	list(context.Context, fragmentFilter) ([]Fragment, error)
 	insert(context.Context, Fragment) error
 	change(context.Context, string, fragmentChange) (Fragment, error)
 }
@@ -118,17 +124,20 @@ func (r *jsonRepository) fragment(ctx context.Context, id string) (Fragment, err
 	return Fragment{}, errFragmentNotFound
 }
 
-func (r *jsonRepository) list(ctx context.Context, videoID string) ([]Fragment, error) {
+func (r *jsonRepository) list(ctx context.Context, filter fragmentFilter) ([]Fragment, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	var list []Fragment
+	list := make([]Fragment, 0)
 	for _, item := range r.items {
-		if item.VideoID == videoID {
-			list = append(list, item)
+		if item.VideoID != filter.videoID ||
+			filter.status != "" && item.Status != filter.status ||
+			filter.authorID != "" && item.AuthorID != filter.authorID {
+			continue
 		}
+		list = append(list, item)
 	}
 	return list, nil
 }

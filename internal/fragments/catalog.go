@@ -100,6 +100,7 @@ func (c *Catalog) Fragment(ctx context.Context, id string, user auth.Principal) 
 }
 
 func (c *Catalog) List(ctx context.Context, videoID, status string, user auth.Principal) ([]Fragment, error) {
+	filter := fragmentFilter{videoID: videoID, status: status}
 	switch status {
 	case StatusPublished:
 	case StatusPending:
@@ -110,21 +111,17 @@ func (c *Catalog) List(ctx context.Context, videoID, status string, user auth.Pr
 		if user.ID == "" {
 			return nil, errLoginRequired
 		}
+		filter.status = ""
+		filter.authorID = user.ID
 	default:
 		return nil, errInvalidStatus
 	}
 	if _, err := c.Video(ctx, videoID); err != nil {
 		return nil, err
 	}
-	items, err := c.repo.list(ctx, videoID)
+	list, err := c.repo.list(ctx, filter)
 	if err != nil {
 		return nil, err
-	}
-	list := make([]Fragment, 0)
-	for _, item := range items {
-		if (status == "mine" && item.AuthorID == user.ID) || item.Status == status {
-			list = append(list, item)
-		}
 	}
 	if status == StatusPublished {
 		sort.SliceStable(list, func(i, j int) bool {

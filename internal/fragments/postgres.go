@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"strconv"
 
 	"github.com/yan0ks/codename-timecode/internal/storage"
 )
@@ -89,8 +90,8 @@ func (r *postgresRepository) fragment(ctx context.Context, id string) (Fragment,
 	return item, err
 }
 
-func (r *postgresRepository) list(ctx context.Context, videoID string) ([]Fragment, error) {
-	return queryFragments(ctx, r.db, videoID)
+func (r *postgresRepository) list(ctx context.Context, filter fragmentFilter) ([]Fragment, error) {
+	return queryFragments(ctx, r.db, filter)
 }
 
 func (r *postgresRepository) insert(ctx context.Context, item Fragment) error {
@@ -115,7 +116,7 @@ func (r *postgresRepository) change(ctx context.Context, id string, edit fragmen
 	if err != nil {
 		return Fragment{}, err
 	}
-	items, err := queryFragments(ctx, tx, videoID)
+	items, err := queryFragments(ctx, tx, fragmentFilter{videoID: videoID})
 	if err != nil {
 		return Fragment{}, err
 	}
@@ -163,13 +164,23 @@ func insertFragment(ctx context.Context, db interface {
 
 func queryFragments(ctx context.Context, db interface {
 	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
-}, videoID string) ([]Fragment, error) {
-	rows, err := db.QueryContext(ctx, `SELECT `+fragmentColumns+` FROM fragments WHERE video_id = $1 ORDER BY position`, videoID)
+}, filter fragmentFilter) ([]Fragment, error) {
+	query := `SELECT ` + fragmentColumns + ` FROM fragments WHERE video_id = $1`
+	args := []any{filter.videoID}
+	if filter.status != "" {
+		query += ` AND status = $2`
+		args = append(args, filter.status)
+	}
+	if filter.authorID != "" {
+		args = append(args, filter.authorID)
+		query += ` AND author_id = $` + strconv.Itoa(len(args))
+	}
+	rows, err := db.QueryContext(ctx, query+` ORDER BY position`, args...)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []Fragment
+	items := make([]Fragment, 0)
 	for rows.Next() {
 		item, err := scanFragment(rows)
 		if err != nil {
