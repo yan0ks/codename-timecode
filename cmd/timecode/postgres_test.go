@@ -13,6 +13,7 @@ import (
 
 	"github.com/yan0ks/codename-timecode/internal/auth"
 	"github.com/yan0ks/codename-timecode/internal/fragments"
+	"github.com/yan0ks/codename-timecode/internal/storage"
 )
 
 func postgresTestURL(t *testing.T) string {
@@ -52,6 +53,11 @@ func postgresTestDB(t *testing.T, dsn string) *sql.DB {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { db.Close() })
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	if err := storage.MigratePostgres(ctx, db); err != nil {
+		t.Fatal(err)
+	}
 	return db
 }
 

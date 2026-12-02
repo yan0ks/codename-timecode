@@ -3,15 +3,11 @@ package auth
 import (
 	"context"
 	"database/sql"
-	_ "embed"
 	"errors"
 	"time"
 
 	"github.com/yan0ks/codename-timecode/internal/storage"
 )
-
-//go:embed schema.sql
-var schemaSQL string
 
 type postgresRepository struct {
 	db *sql.DB
@@ -24,7 +20,7 @@ func NewPostgres(ctx context.Context, db *sql.DB, legacyPath, viewerPassword, ed
 	if err != nil {
 		return nil, err
 	}
-	err = storage.InitPostgres(ctx, db, schemaSQL, func(tx *sql.Tx) error {
+	err = storage.SeedPostgres(ctx, db, func(tx *sql.Tx) error {
 		var empty bool
 		if err := tx.QueryRowContext(ctx, `SELECT NOT EXISTS (SELECT 1 FROM users)`).Scan(&empty); err != nil {
 			return err
