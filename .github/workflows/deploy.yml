@@ -1,0 +1,72 @@
+name: Deploy demo
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || vars.TIMECODE_AUTO_DEPLOY == 'true')
+    uses: ./.github/workflows/ci.yml
+
+  deploy:
+    needs: check
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment: demo
+    concurrency:
+      group: timecode-demo
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: '1.27.x'
+          cache-dependency-path: go.sum
+      - name: Build Linux binary
+        run: CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -o "$RUNNER_TEMP/timecode" ./cmd/timecode
+      - name: Deploy and check the demo
+        shell: bash
+        env:
+          DEPLOY_HOST: ${{ vars.TIMECODE_DEPLOY_HOST }}
+          DEMO_URL: ${{ vars.TIMECODE_DEMO_URL }}
+          DEPLOY_HOST_KEY: ${{ secrets.TIMECODE_DEPLOY_HOST_KEY }}
+          DEPLOY_KEY: ${{ secrets.TIMECODE_DEPLOY_KEY }}
+        run: |
+          main_ref=$(git ls-remote origin refs/heads/main)
+          if [[ ${main_ref%%$'\t'*} != "$GITHUB_SHA" ]]; then
+            echo "A newer revision is on main. Skipping this deployment."
+            exit 0
+          fi
+
+          : "${DEPLOY_HOST:?Set TIMECODE_DEPLOY_HOST in demo}"
+          : "${DEMO_URL:?Set TIMECODE_DEMO_URL in demo}"
+          : "${DEPLOY_HOST_KEY:?Set TIMECODE_DEPLOY_HOST_KEY in demo}"
+          : "${DEPLOY_KEY:?Set TIMECODE_DEPLOY_KEY in demo}"
+          [[ "$DEPLOY_HOST" =~ ^[a-zA-Z0-9][a-zA-Z0-9.-]*$ ]]
+          [[ "$DEMO_URL" =~ ^https://[a-zA-Z0-9][a-zA-Z0-9.-]*$ ]]
+
+          umask 077
+          ssh_dir=$(mktemp -d)
+          trap 'rm -rf -- "$ssh_dir"' EXIT
+          printf '%s\n' "$DEPLOY_HOST_KEY" > "$ssh_dir/known_hosts"
+          printf '%s\n' "$DEPLOY_KEY" > "$ssh_dir/key"
+
+          schema=$(git ls-tree -r "$GITHUB_SHA" -- internal/storage/migrations | sha256sum)
+          {
+            printf '%s\n%s\n' "$GITHUB_SHA" "${schema%% *}"
+            cat "$RUNNER_TEMP/timecode"
+          } | ssh -T -i "$ssh_dir/key" -o BatchMode=yes -o IdentitiesOnly=yes \
+            -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$ssh_dir/known_hosts" \
+            -o ConnectTimeout=10 -o ServerAliveInterval=15 -o ServerAliveCountMax=3 \
+            "timecode-deploy@$DEPLOY_HOST"
+
+          for endpoint in /health /videos; do
+            curl --fail --silent --show-error --retry 4 --retry-all-errors --max-time 10 "$DEMO_URL$endpoint" >/dev/null
+          done
