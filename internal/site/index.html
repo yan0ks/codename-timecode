@@ -6,6 +6,7 @@
   <meta name="theme-color" content="#10151e">
   <title>Timecode</title>
   <link rel="stylesheet" href="/assets/style.css">
+  <script src="/assets/bookmarks.js" defer></script>
   <script src="/assets/app.js" defer></script>
 </head>
 <body>
@@ -16,6 +17,7 @@
         <a class="api-link" href="/docs">Swagger</a>
         <span id="identity" class="role" hidden></span>
         <button class="button secondary" id="login-open" type="button">Войти</button>
+        <button class="button secondary" id="account-open" type="button" hidden>Создать аккаунт</button>
         <button class="button secondary" id="password-open" type="button" hidden>Сменить пароль</button>
         <button class="button secondary" id="logout" type="button" hidden>Выйти</button>
       </div>
@@ -38,9 +40,17 @@
       </div>
       <div class="player">
         <video id="video" controls preload="metadata" playsinline aria-label="Видеоплеер"></video>
-        <p id="media-error" class="media-error" hidden>Видео недоступно. Подборку фрагментов всё ещё можно просмотреть.</p>
+        <p id="media-error" class="media-error" hidden>Видео недоступно. Таймкоды остаются доступны.</p>
       </div>
       <section class="timeline-card" aria-labelledby="timeline-title">
+        <div class="timeline-modes" role="group" aria-label="Режим шкалы">
+          <button type="button" class="tab" data-mode="fragments" aria-pressed="true" aria-controls="timeline-segments fragment-list">
+            <span class="mode-symbol" aria-hidden="true"></span>Фрагменты
+          </button>
+          <button type="button" class="tab" data-mode="bookmarks" aria-pressed="false" aria-controls="timeline-segments fragment-list">
+            <span class="mode-symbol bookmark-symbol" aria-hidden="true"></span>Закладки
+          </button>
+        </div>
         <div class="timeline-header">
           <h2 id="timeline-title">Шкала фрагментов</h2>
           <output class="time" id="playhead-time" aria-label="Текущее время">00:00</output>
@@ -58,9 +68,9 @@
           <p class="eyebrow">Таймкоды</p>
           <h2 id="fragment-title">Фрагменты</h2>
         </div>
-        <button class="button primary" id="submit-open" type="button"><span aria-hidden="true">+</span> Предложить</button>
+        <button class="button primary" id="submit-open" type="button"><span id="submit-icon" aria-hidden="true">+</span> <span id="submit-label">Предложить</span></button>
       </div>
-      <div class="tabs" aria-label="Разделы фрагментов">
+      <div class="tabs" id="fragment-tabs" role="group" aria-label="Разделы фрагментов">
         <button type="button" class="tab" data-view="published" aria-pressed="true">Подборка</button>
         <button type="button" class="tab" data-view="mine" aria-pressed="false" hidden>Мои заявки</button>
         <button type="button" class="tab" data-view="pending" aria-pressed="false" hidden>Очередь <span class="count" id="pending-count">0</span></button>
@@ -79,7 +89,7 @@
         <h2 id="login-title">Войти в Timecode</h2>
         <button type="button" class="icon-button" data-close aria-label="Закрыть">×</button>
       </div>
-      <label>Логин <input name="login" autocomplete="username" required placeholder="viewer или editor"></label>
+      <label>Логин <input name="login" autocomplete="username" required></label>
       <label>Пароль <input name="password" type="password" autocomplete="current-password" required></label>
       <p class="message" id="login-error" role="alert" hidden></p>
       <button class="button primary wide" type="submit">Войти</button>
@@ -142,6 +152,85 @@
       <div class="dialog-actions">
         <button class="button secondary" type="button" data-close>Отмена</button>
         <button class="button danger" type="submit">Снять с публикации</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="account-dialog" aria-labelledby="account-title">
+    <form id="account-form">
+      <div class="dialog-heading">
+        <h2 id="account-title">Создать аккаунт ученика</h2>
+        <button type="button" class="icon-button" data-close aria-label="Закрыть">×</button>
+      </div>
+      <div id="account-fields" class="dialog-fields">
+        <label>Логин <input name="login" required minlength="3" maxlength="32" pattern="[a-z0-9][a-z0-9._\-]{2,31}" aria-describedby="account-login-help" autocomplete="off" autocapitalize="none" spellcheck="false"></label>
+        <p class="dialog-copy" id="account-login-help">От 3 до 32 символов. Начни со строчной латинской буквы или цифры. Также можно использовать точку, подчёркивание и дефис.</p>
+        <button class="button primary wide" type="submit">Создать аккаунт</button>
+      </div>
+      <div id="account-credentials" class="dialog-fields" hidden>
+        <p class="dialog-copy">Скопируй данные для входа сейчас. Пароль показан один раз.</p>
+        <label>Логин <input id="created-login" readonly autocomplete="off"></label>
+        <label>Пароль <input id="created-password" readonly autocomplete="off" spellcheck="false"></label>
+        <button class="button secondary" id="account-copy" type="button">Скопировать логин и пароль</button>
+      </div>
+      <p class="dialog-copy" id="account-status" role="status" hidden></p>
+      <p class="message" id="account-error" role="alert" hidden></p>
+    </form>
+  </dialog>
+
+  <dialog id="bookmark-dialog" aria-labelledby="bookmark-dialog-title">
+    <form id="bookmark-form">
+      <div class="dialog-heading">
+        <h2 id="bookmark-dialog-title">Добавить закладку</h2>
+        <button type="button" class="icon-button" data-close aria-label="Закрыть">×</button>
+      </div>
+      <div id="bookmark-fields" class="dialog-fields">
+        <div class="fields">
+          <label>Начало, сек. <input name="start_seconds" type="number" min="0" step="1" required></label>
+          <label>Конец, сек. <input name="end_seconds" type="number" min="1" step="1" required></label>
+        </div>
+        <label>Название <input name="title" maxlength="160" required></label>
+      </div>
+      <label><span id="bookmark-text-label">Личная заметка</span> <textarea name="text" rows="4" maxlength="1000"></textarea></label>
+      <p class="dialog-copy" id="bookmark-dialog-detail" hidden></p>
+      <p class="message" id="bookmark-error" role="alert" hidden></p>
+      <button class="button primary wide" id="bookmark-save" type="submit">Сохранить</button>
+    </form>
+  </dialog>
+
+  <dialog id="bookmark-share-dialog" aria-labelledby="bookmark-share-title">
+    <form>
+      <div class="dialog-heading">
+        <h2 id="bookmark-share-title">Поделиться закладкой</h2>
+        <button type="button" class="icon-button" data-close aria-label="Закрыть">×</button>
+      </div>
+      <button class="button secondary" id="bookmark-copy" type="button">Скопировать текст и таймкод</button>
+      <p class="dialog-copy">По общей ссылке любой увидит название, заметку и границы отрезка на момент создания ссылки.</p>
+      <div class="dialog-actions">
+        <button class="button secondary" id="bookmark-share-revoke" type="button" hidden>Отозвать ссылку</button>
+        <button class="button primary" id="bookmark-share-create" type="button">Создать ссылку</button>
+      </div>
+      <div class="dialog-fields" id="bookmark-share-result" hidden>
+        <label>Общая ссылка <input id="bookmark-share-url" readonly></label>
+        <button class="button secondary" id="bookmark-share-copy" type="button">Скопировать ссылку</button>
+      </div>
+      <label id="bookmark-copy-fallback" hidden>Текст для копирования <textarea id="bookmark-copy-text" rows="4" readonly></textarea></label>
+      <p class="dialog-copy" id="bookmark-share-status" role="status" hidden></p>
+      <p class="message" id="bookmark-share-error" role="alert" hidden></p>
+    </form>
+  </dialog>
+
+  <dialog id="bookmark-remove-dialog" aria-labelledby="bookmark-remove-title">
+    <form id="bookmark-remove-form">
+      <div class="dialog-heading">
+        <h2 id="bookmark-remove-title">Удалить закладку?</h2>
+        <button type="button" class="icon-button" data-close aria-label="Закрыть">×</button>
+      </div>
+      <p class="dialog-copy" id="bookmark-remove-detail"></p>
+      <p class="message" id="bookmark-remove-error" role="alert" hidden></p>
+      <div class="dialog-actions">
+        <button class="button secondary" type="button" data-close>Отмена</button>
+        <button class="button danger" id="bookmark-remove-action" type="submit">Удалить</button>
       </div>
     </form>
   </dialog>
