@@ -150,6 +150,10 @@ dialog form { display: grid; gap: 14px; }
 .dialog-fields { display: grid; gap: 14px; min-width: 0; }
 .dialog-heading { display: flex; gap: 10px; align-items: center; justify-content: space-between; }
 .dialog-copy { margin: 0; color: var(--muted); font-size: 14px; line-height: 1.5; overflow-wrap: anywhere; }
+.dialog-copy p { margin: 0 0 6px; }
+.dialog-copy p:last-child { margin-bottom: 0; }
+.login-switch { justify-self: center; padding: 5px 8px; color: var(--mint); font-size: 14px; text-underline-offset: 3px; }
+.login-switch[aria-disabled=true] { opacity: .6; cursor: wait; }
 .dialog-actions { display: flex; flex-wrap: wrap; justify-content: end; gap: 8px; }
 .fields { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
 label { display: grid; gap: 6px; min-width: 0; font-size: 13px; color: var(--muted); }

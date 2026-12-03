@@ -1,6 +1,8 @@
 const byId = (id) => document.getElementById(id);
 const video = byId("video");
 const loginForm = byId("login-form");
+const loginSubmit = byId("login-submit");
+const loginSwitch = byId("login-switch");
 const submitForm = byId("submit-form");
 const loginDialog = byId("login-dialog");
 const passwordForm = byId("password-form");
@@ -334,8 +336,26 @@ async function review(id, decision) {
   }
 }
 
-function openLogin() {
+function setLoginMode(registering) {
+  const {login, password} = loginForm.elements;
+  loginForm.dataset.mode = registering ? "register" : "login";
+  byId("login-title").textContent = registering ? "Регистрация в Timecode" : "Войти в Timecode";
+  byId("registration-help").hidden = !registering;
+  loginSubmit.textContent = registering ? "Создать аккаунт" : "Войти";
+  loginSwitch.textContent = registering ? "Уже есть аккаунт? Войти" : "Зарегистрироваться";
+  loginSwitch.href = registering ? "#login" : "#register";
+  password.value = "";
+  password.autocomplete = registering ? "new-password" : "current-password";
+  if (registering) {
+    login.pattern = "[a-z0-9][a-z0-9._\\-]{2,31}";
+  } else {
+    login.removeAttribute("pattern");
+  }
   showFormError("login-error");
+}
+
+function openLogin() {
+  setLoginMode(false);
   loginDialog.showModal();
 }
 
@@ -368,6 +388,16 @@ function openWithdraw(item) {
 }
 
 byId("login-open").addEventListener("click", openLogin);
+loginSwitch.addEventListener("click", (event) => {
+  event.preventDefault();
+  if (loginSubmit.disabled) return;
+  setLoginMode(loginForm.dataset.mode !== "register");
+  loginForm.elements.login.focus();
+});
+loginDialog.addEventListener("cancel", (event) => {
+  if (loginSubmit.disabled) event.preventDefault();
+});
+loginDialog.addEventListener("close", () => loginForm.reset());
 byId("password-open").addEventListener("click", () => {
   showFormError("password-error");
   passwordDialog.showModal();
@@ -416,19 +446,38 @@ for (const close of document.querySelectorAll("[data-close]")) {
 
 loginForm.addEventListener("submit", async (event) => {
   event.preventDefault();
-  const submit = event.submitter;
-  submit.disabled = true;
+  if (loginSubmit.disabled) return;
+  const registering = loginForm.dataset.mode === "register";
+  const input = Object.fromEntries(new FormData(loginForm));
+  const close = loginDialog.querySelector("[data-close]");
+  loginSubmit.disabled = close.disabled = true;
+  loginSwitch.setAttribute("aria-disabled", "true");
   showFormError("login-error");
+  let created = false;
   try {
-    const input = Object.fromEntries(new FormData(loginForm));
+    if (registering) {
+      await request("/register", "POST", input);
+      created = true;
+    }
     setUser(await request("/login", "POST", input));
-    loginForm.reset();
     loginDialog.close();
+    if (created) {
+      switchTimelineMode("bookmarks");
+      showMessage("Аккаунт создан. Можно добавлять закладки.");
+      byId("submit-open").focus();
+    }
     await refreshQuietly(true);
   } catch (error) {
-    showFormError("login-error", error.message);
+    if (created) {
+      setLoginMode(false);
+      showFormError("login-error", "Аккаунт создан. Войди с выбранным паролем.");
+      loginForm.elements.password.focus();
+    } else {
+      showFormError("login-error", error.message);
+    }
   } finally {
-    submit.disabled = false;
+    loginSubmit.disabled = close.disabled = false;
+    loginSwitch.removeAttribute("aria-disabled");
   }
 });
 
