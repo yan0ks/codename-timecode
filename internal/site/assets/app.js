@@ -3,6 +3,9 @@ const video = byId("video");
 const loginForm = byId("login-form");
 const submitForm = byId("submit-form");
 const loginDialog = byId("login-dialog");
+const passwordForm = byId("password-form");
+const passwordDialog = byId("password-dialog");
+const passwordSave = byId("password-save");
 const submitDialog = byId("submit-dialog");
 const withdrawForm = byId("withdraw-form");
 const withdrawDialog = byId("withdraw-dialog");
@@ -85,6 +88,8 @@ function setUser(user) {
   byId("identity").textContent = user?.role === "editor" ? "Редактор" : "Зритель";
   byId("identity").hidden = !user;
   byId("login-open").hidden = Boolean(user);
+  byId("password-open").hidden = !user?.password_change_enabled;
+  if (!user?.password_change_enabled && passwordDialog.open) passwordDialog.close();
   byId("logout").hidden = !user;
   byId("upload-open").hidden = user?.role !== "editor";
   if (user?.role !== "editor" && uploadDialog.open && !uploadAction.disabled) uploadDialog.close();
@@ -104,7 +109,9 @@ async function syncUser() {
   } catch (error) {
     if (error.status !== 401) throw error;
   }
-  if (previous !== state.user || (previous?.id === user?.id && previous?.role === user?.role)) return false;
+  if (previous !== state.user ||
+    (previous?.id === user?.id && previous?.role === user?.role &&
+      previous?.password_change_enabled === user?.password_change_enabled)) return false;
   setUser(user);
   return true;
 }
@@ -328,6 +335,11 @@ function openWithdraw(item) {
 }
 
 byId("login-open").addEventListener("click", openLogin);
+byId("password-open").addEventListener("click", () => {
+  showFormError("password-error");
+  passwordDialog.showModal();
+});
+passwordDialog.addEventListener("close", () => passwordForm.reset());
 byId("fragment-search").addEventListener("input", renderList);
 byId("logout").addEventListener("click", async () => {
   try {
@@ -376,6 +388,37 @@ loginForm.addEventListener("submit", async (event) => {
     showFormError("login-error", error.message);
   } finally {
     submit.disabled = false;
+  }
+});
+
+passwordForm.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  if (passwordSave.disabled) return;
+  showFormError("password-error");
+  const {current_password, new_password, confirmation} = Object.fromEntries(new FormData(passwordForm));
+  if (new_password !== confirmation) {
+    showFormError("password-error", "Новые пароли не совпадают.");
+    passwordForm.elements.confirmation.focus();
+    return;
+  }
+  passwordSave.disabled = true;
+  try {
+    await request("/me/password", "PUT", {current_password, new_password});
+    setUser(null);
+    showMessage("Пароль изменён. Войди с новым паролем.");
+    byId("login-open").focus();
+    await refreshQuietly(true);
+  } catch (error) {
+    if (error.status === 401) {
+      setUser(null);
+      showMessage("Сессия завершилась. Войди заново.", true);
+      byId("login-open").focus();
+      await refreshQuietly(true);
+    } else {
+      showFormError("password-error", error.message);
+    }
+  } finally {
+    passwordSave.disabled = false;
   }
 });
 

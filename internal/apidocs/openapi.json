@@ -78,6 +78,45 @@
         }
       }
     },
+    "/me/password": {
+      "put": {
+        "tags": ["Сессия"],
+        "operationId": "changePassword",
+        "summary": "Сменить пароль своего аккаунта",
+        "description": "Доступно при TIMECODE_ALLOW_PASSWORD_CHANGE=1. После успеха все сессии аккаунта завершаются. Войди с новым паролем.",
+        "security": [{ "session": [] }],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["current_password", "new_password"],
+                "properties": {
+                  "current_password": { "type": "string", "format": "password" },
+                  "new_password": { "type": "string", "format": "password", "description": "От 12 до 128 байт UTF-8. Должен отличаться от текущего." }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "204": {
+            "description": "Пароль изменён, ответ без тела",
+            "headers": { "Set-Cookie": { "description": "Удаляет cookie timecode_session", "schema": { "type": "string" } } }
+          },
+          "400": { "description": "Некорректный JSON или новый пароль (invalid_json, invalid_new_password)", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } } } },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "description": "Неверный текущий пароль, смена отключена или запрос с другого сайта (invalid_current_password, password_change_disabled, cross_origin_forbidden)", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } } } },
+          "413": { "$ref": "#/components/responses/EntityTooLarge" },
+          "415": { "$ref": "#/components/responses/UnsupportedMedia" },
+          "429": { "description": "Слишком много одновременных проверок пароля (too_many_attempts)", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } } } },
+          "500": { "$ref": "#/components/responses/InternalError" },
+          "503": { "$ref": "#/components/responses/Timeout" }
+        }
+      }
+    },
     "/logout": {
       "post": {
         "tags": ["Сессия"],
@@ -392,7 +431,11 @@
       "Principal": {
         "type": "object",
         "required": ["id", "role"],
-        "properties": { "id": { "type": "string", "example": "viewer" }, "role": { "type": "string", "enum": ["viewer", "editor"] } }
+        "properties": {
+          "id": { "type": "string", "example": "viewer" },
+          "role": { "type": "string", "enum": ["viewer", "editor"] },
+          "password_change_enabled": { "type": "boolean", "description": "Присутствует со значением true, когда пользователю доступна смена пароля." }
+        }
       },
       "Video": {
         "type": "object",

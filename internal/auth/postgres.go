@@ -25,32 +25,58 @@ func NewPostgres(ctx context.Context, db *sql.DB, legacyPath, viewerPassword, ed
 		if err := tx.QueryRowContext(ctx, `SELECT NOT EXISTS (SELECT 1 FROM users)`).Scan(&empty); err != nil {
 			return err
 		}
+		var legacy map[string]credentials
+		if empty {
+			var err error
+			legacy, err = loadSessionPasswords(legacyPath)
+			if err != nil {
+				return err
+			}
+		}
 		var rotated []string
+		importVersions := make(map[string]uint64, len(logins))
 		for _, login := range logins {
-			var previous passwordDigest
-			var salt []byte
-			err := tx.QueryRowContext(ctx, `SELECT password_salt, password_hash FROM users WHERE id = $1`, login.role).
-				Scan(&salt, &previous.Hash)
+			var previous credentials
+			var salt, configuredSalt, configuredHash []byte
+			err := tx.QueryRowContext(ctx, `SELECT password_salt, password_hash, configured_password_salt, configured_password_hash
+				FROM users WHERE id = $1 FOR UPDATE`, login.role).
+				Scan(&salt, &previous.Hash, &configuredSalt, &configuredHash)
 			existed := err == nil
 			if err != nil && !errors.Is(err, sql.ErrNoRows) {
 				return err
 			}
 			copy(previous.Salt[:], salt)
-			digest, changed, err := previous.refresh(login.password)
+			if len(configuredHash) != 0 {
+				previous.Configured = &passwordDigest{Hash: configuredHash}
+				copy(previous.Configured.Salt[:], configuredSalt)
+			}
+			if !existed {
+				previous = legacy[login.role]
+			}
+			updated, changed, err := previous.syncConfigured(login.password)
 			if err != nil {
 				return err
 			}
-			if !changed {
+			if existed && !changed {
 				continue
 			}
-			if _, err := tx.ExecContext(ctx, `INSERT INTO users (id, login, role, password_salt, password_hash)
-				VALUES ($1, $2, $3, $4, $5) ON CONFLICT (id) DO UPDATE
-				SET password_salt = EXCLUDED.password_salt, password_hash = EXCLUDED.password_hash`,
-				login.role, login.role, login.role, digest.Salt[:], digest.Hash); err != nil {
+			var baselineSalt, baselineHash any
+			if updated.Configured != nil {
+				baselineSalt, baselineHash = updated.Configured.Salt[:], updated.Configured.Hash
+			}
+			if _, err := tx.ExecContext(ctx, `INSERT INTO users (id, login, role, password_salt, password_hash,
+					configured_password_salt, configured_password_hash)
+				VALUES ($1, $2, $3, $4, $5, $6, $7) ON CONFLICT (id) DO UPDATE
+				SET password_salt = EXCLUDED.password_salt, password_hash = EXCLUDED.password_hash,
+					configured_password_salt = EXCLUDED.configured_password_salt,
+					configured_password_hash = EXCLUDED.configured_password_hash`,
+				login.role, login.role, login.role, updated.Salt[:], updated.Hash, baselineSalt, baselineHash); err != nil {
 				return err
 			}
 			if existed {
 				rotated = append(rotated, login.role)
+			} else if !changed {
+				importVersions[login.role] = updated.Version
 			}
 		}
 		for _, id := range rotated {
@@ -61,7 +87,7 @@ func NewPostgres(ctx context.Context, db *sql.DB, legacyPath, viewerPassword, ed
 		if !empty {
 			return nil
 		}
-		return importPostgresSessions(ctx, tx, legacyPath, logins)
+		return importPostgresSessions(ctx, tx, legacyPath, importVersions)
 	})
 	if err != nil {
 		return nil, err
@@ -69,24 +95,14 @@ func NewPostgres(ctx context.Context, db *sql.DB, legacyPath, viewerPassword, ed
 	return newService(&postgresRepository{db: db}, secureCookies), nil
 }
 
-func importPostgresSessions(ctx context.Context, tx *sql.Tx, path string, logins []demoLogin) error {
+func importPostgresSessions(ctx context.Context, tx *sql.Tx, path string, versions map[string]uint64) error {
 	sessions, err := loadSessions(path)
 	if err != nil || len(sessions) == 0 {
 		return err
 	}
-	passwords, err := loadSessionPasswords(path)
-	if err != nil {
-		return err
-	}
-	matches := make(map[string]bool, len(logins))
-	for _, login := range logins {
-		if digest, exists := passwords[login.role]; exists {
-			matches[login.role] = digest.matches(login.password)
-		}
-	}
 	now := time.Now()
 	for key, entry := range sessions {
-		if !matches[entry.UserID] || !entry.ExpiresAt.After(now) {
+		if version, ok := versions[entry.UserID]; !ok || version != entry.Version || !entry.ExpiresAt.After(now) {
 			continue
 		}
 		if _, err := tx.ExecContext(ctx, insertSessionSQL, key, entry.UserID, entry.ExpiresAt); err != nil {
@@ -149,4 +165,31 @@ func (r *postgresRepository) replace(ctx context.Context, oldKey, key string, ac
 func (r *postgresRepository) revoke(ctx context.Context, key string) error {
 	_, err := r.db.ExecContext(ctx, `DELETE FROM sessions WHERE token_hash = $1`, key)
 	return err
+}
+
+func (r *postgresRepository) changePassword(ctx context.Context, expected account, key string, now time.Time, digest passwordDigest) error {
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	var id string
+	err = tx.QueryRowContext(ctx, `UPDATE users SET
+		configured_password_salt = COALESCE(configured_password_salt, password_salt),
+		configured_password_hash = COALESCE(configured_password_hash, password_hash),
+		password_salt = $1, password_hash = $2
+		WHERE id = $3 AND password_hash = $4 AND EXISTS (
+			SELECT 1 FROM sessions WHERE token_hash = $5 AND user_id = $3 AND expires_at > $6
+		)
+		RETURNING id`, digest.Salt[:], digest.Hash, expected.user.ID, expected.Hash, key, now).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return errCredentialsChanged
+	}
+	if err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM sessions WHERE user_id = $1`, id); err != nil {
+		return err
+	}
+	return tx.Commit()
 }

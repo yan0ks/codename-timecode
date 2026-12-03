@@ -15,6 +15,11 @@ const cookieName = "timecode_session"
 
 type principalKey struct{}
 
+type principalResponse struct {
+	Principal
+	PasswordChangeEnabled bool `json:"password_change_enabled,omitempty"`
+}
+
 func CurrentUser(ctx context.Context) (Principal, bool) {
 	user, exists := ctx.Value(principalKey{}).(Principal)
 	return user, exists
@@ -23,6 +28,7 @@ func CurrentUser(ctx context.Context) (Principal, bool) {
 func (s *Service) RegisterRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /login", s.login)
 	mux.HandleFunc("GET /me", s.me)
+	mux.HandleFunc("PUT /me/password", s.updatePassword)
 	mux.HandleFunc("POST /logout", s.logout)
 }
 
@@ -78,7 +84,7 @@ func (s *Service) login(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	http.SetCookie(w, s.cookie(r, token, expires, int(sessionTTL.Seconds())))
-	webapi.JSON(w, http.StatusOK, entry.user)
+	s.writePrincipal(w, entry.user)
 }
 
 func (s *Service) me(w http.ResponseWriter, r *http.Request) {
@@ -87,7 +93,50 @@ func (s *Service) me(w http.ResponseWriter, r *http.Request) {
 		webapi.Error(w, http.StatusUnauthorized, "login_required", "Войдите в аккаунт")
 		return
 	}
-	webapi.JSON(w, http.StatusOK, user)
+	s.writePrincipal(w, user)
+}
+
+func (s *Service) writePrincipal(w http.ResponseWriter, user Principal) {
+	webapi.JSON(w, http.StatusOK, principalResponse{Principal: user, PasswordChangeEnabled: s.passwordChangeEnabled})
+}
+
+func (s *Service) updatePassword(w http.ResponseWriter, r *http.Request) {
+	user, exists := CurrentUser(r.Context())
+	if !exists {
+		webapi.Error(w, http.StatusUnauthorized, "login_required", "Войдите в аккаунт")
+		return
+	}
+	if !s.passwordChangeEnabled {
+		webapi.Error(w, http.StatusForbidden, "password_change_disabled", "Смена пароля отключена на этом сервере")
+		return
+	}
+	var input struct {
+		Current string `json:"current_password"`
+		Next    string `json:"new_password"`
+	}
+	if !webapi.Decode(w, r, &input) {
+		return
+	}
+	select {
+	case s.loginSlots <- struct{}{}:
+		defer func() { <-s.loginSlots }()
+	default:
+		webapi.Error(w, http.StatusTooManyRequests, "too_many_attempts", "Слишком много попыток проверки пароля")
+		return
+	}
+	err := s.changePassword(r.Context(), user, sessionToken(r), input.Current, input.Next)
+	switch {
+	case errors.Is(err, errInvalidCurrentPassword):
+		webapi.Error(w, http.StatusForbidden, "invalid_current_password", err.Error())
+	case errors.Is(err, errInvalidNewPassword):
+		webapi.Error(w, http.StatusBadRequest, "invalid_new_password", err.Error())
+	case errors.Is(err, errCredentialsChanged):
+		webapi.Error(w, http.StatusUnauthorized, "login_required", "Войдите в аккаунт")
+	case err != nil:
+		webapi.InternalError(w, r, err)
+	default:
+		s.endBrowserSession(w, r)
+	}
 }
 
 func (s *Service) logout(w http.ResponseWriter, r *http.Request) {
@@ -95,6 +144,10 @@ func (s *Service) logout(w http.ResponseWriter, r *http.Request) {
 		webapi.InternalError(w, r, err)
 		return
 	}
+	s.endBrowserSession(w, r)
+}
+
+func (s *Service) endBrowserSession(w http.ResponseWriter, r *http.Request) {
 	http.SetCookie(w, s.cookie(r, "", time.Unix(1, 0), -1))
 	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(http.StatusNoContent)

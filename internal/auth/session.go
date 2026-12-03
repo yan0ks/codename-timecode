@@ -16,19 +16,31 @@ import (
 )
 
 const (
-	RoleViewer = entity.RoleViewer
-	RoleEditor = entity.RoleEditor
-	sessionTTL = 12 * time.Hour
-	iterations = 600000
+	RoleViewer       = entity.RoleViewer
+	RoleEditor       = entity.RoleEditor
+	sessionTTL       = 12 * time.Hour
+	iterations       = 600000
+	minPasswordBytes = 12
+	maxPasswordBytes = 128
 )
 
 type Principal = entity.Principal
 
-var errCredentialsChanged = errors.New("account credentials changed")
+var (
+	errCredentialsChanged     = errors.New("account credentials changed")
+	errInvalidCurrentPassword = errors.New("Неверный текущий пароль")
+	errInvalidNewPassword     = errors.New("Новый пароль должен отличаться от текущего и содержать от 12 до 128 байт")
+)
 
 type account struct {
 	user Principal
+	credentials
+}
+
+type credentials struct {
 	passwordDigest
+	Configured *passwordDigest `json:"configured,omitempty"`
+	Version    uint64          `json:"version,omitempty"`
 }
 
 type passwordDigest struct {
@@ -44,13 +56,15 @@ type demoLogin struct {
 type session struct {
 	UserID    string    `json:"user_id"`
 	ExpiresAt time.Time `json:"expires_at"`
+	Version   uint64    `json:"version,omitempty"`
 }
 
 type Service struct {
-	repo          repository
-	secureCookies bool
-	now           func() time.Time
-	loginSlots    chan struct{}
+	repo                  repository
+	secureCookies         bool
+	passwordChangeEnabled bool
+	now                   func() time.Time
+	loginSlots            chan struct{}
 }
 
 func New(path, viewerPassword, editorPassword string, secureCookies bool) (*Service, error) {
@@ -69,17 +83,25 @@ func newService(repo repository, secureCookies bool) *Service {
 	return &Service{repo: repo, now: time.Now, secureCookies: secureCookies, loginSlots: make(chan struct{}, 4)}
 }
 
+func (s *Service) EnablePasswordChange() {
+	s.passwordChangeEnabled = true
+}
+
 func demoLogins(viewerPassword, editorPassword string) ([]demoLogin, error) {
 	if viewerPassword == editorPassword {
 		return nil, errors.New("задайте разные пароли для зрителя и редактора")
 	}
 	logins := []demoLogin{{RoleViewer, viewerPassword}, {RoleEditor, editorPassword}}
 	for _, login := range logins {
-		if len(login.password) < 12 || len(login.password) > 128 {
+		if !validPasswordLength(login.password) {
 			return nil, fmt.Errorf("пароль %s должен содержать от 12 до 128 байт", login.role)
 		}
 	}
 	return logins, nil
+}
+
+func validPasswordLength(password string) bool {
+	return len(password) >= minPasswordBytes && len(password) <= maxPasswordBytes
 }
 
 func (d passwordDigest) matches(password string) bool {
@@ -87,21 +109,40 @@ func (d passwordDigest) matches(password string) bool {
 	return err == nil && subtle.ConstantTimeCompare(key, d.Hash) == 1
 }
 
-func (d passwordDigest) refresh(password string) (passwordDigest, bool, error) {
-	if len(d.Hash) > 0 && d.matches(password) {
-		return d, false, nil
-	}
+func hashPassword(password string) (passwordDigest, error) {
 	var next passwordDigest
 	if _, err := rand.Read(next.Salt[:]); err != nil {
-		return passwordDigest{}, false, err
+		return passwordDigest{}, err
 	}
 	hash, err := pbkdf2.Key(sha256.New, password, next.Salt[:], iterations, 32)
 	next.Hash = hash
-	return next, true, err
+	return next, err
+}
+
+func (c credentials) syncConfigured(password string) (credentials, bool, error) {
+	configured := c.passwordDigest
+	if c.Configured != nil {
+		configured = *c.Configured
+	}
+	if len(configured.Hash) != 0 && configured.matches(password) {
+		return c, false, nil
+	}
+	next, err := hashPassword(password)
+	return credentials{passwordDigest: next, Version: c.Version + 1}, true, err
+}
+
+func (c credentials) withPassword(next passwordDigest) credentials {
+	if c.Configured == nil {
+		configured := c.passwordDigest
+		c.Configured = &configured
+	}
+	c.passwordDigest = next
+	c.Version++
+	return c
 }
 
 func (s *Service) authenticate(ctx context.Context, login, password string) (account, bool, error) {
-	if len(password) > 128 || strings.ContainsRune(login, 0) {
+	if len(password) > maxPasswordBytes || strings.ContainsRune(login, 0) {
 		return account{}, false, nil
 	}
 	entry, exists, err := s.repo.account(ctx, login)
@@ -118,6 +159,24 @@ func (s *Service) authenticate(ctx context.Context, login, password string) (acc
 		return account{}, false, nil
 	}
 	return entry, true, nil
+}
+
+func (s *Service) changePassword(ctx context.Context, user Principal, token, current, next string) error {
+	if !validPasswordLength(next) || current == next {
+		return errInvalidNewPassword
+	}
+	entry, valid, err := s.authenticate(ctx, user.ID, current)
+	if err != nil {
+		return err
+	}
+	if !valid {
+		return errInvalidCurrentPassword
+	}
+	digest, err := hashPassword(next)
+	if err != nil {
+		return err
+	}
+	return s.repo.changePassword(ctx, entry, sessionKey(token), s.now(), digest)
 }
 
 func (s *Service) issue(ctx context.Context, entry account, oldToken string) (string, time.Time, error) {
