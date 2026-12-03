@@ -28,6 +28,7 @@ func CurrentUser(ctx context.Context) (Principal, bool) {
 
 func (s *Service) RegisterRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /login", s.login)
+	mux.HandleFunc("POST /register", s.registerAccount)
 	mux.HandleFunc("GET /me", s.me)
 	mux.HandleFunc("PUT /me/password", s.updatePassword)
 	mux.HandleFunc("POST /logout", s.logout)

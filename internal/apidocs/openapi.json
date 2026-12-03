@@ -65,6 +65,46 @@
         }
       }
     },
+    "/register": {
+      "post": {
+        "tags": ["Сессия"],
+        "operationId": "registerStudent",
+        "summary": "Зарегистрировать личный аккаунт студента",
+        "description": "Для гостя. Сервер назначает роль viewer. После ответа 201 войди с теми же данными через POST /login.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["login", "password"],
+                "properties": {
+                  "login": { "type": "string", "pattern": "^[a-z0-9][a-z0-9._-]{2,31}$", "example": "student-01", "description": "Логины viewer и editor зарезервированы." },
+                  "password": { "type": "string", "format": "password", "pattern": "^[!-~]{12,128}$", "description": "От 12 до 128 символов ASCII без пробелов. Нужны заглавная и строчная латинские буквы, цифра и спецсимвол." }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Личный аккаунт создан",
+            "content": { "application/json": { "schema": { "type": "object", "required": ["login"], "properties": {
+              "login": { "type": "string" }
+            } } } }
+          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "409": { "description": "Логин занят (account_exists) или пользователь уже вошёл (already_signed_in)", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } } } },
+          "413": { "$ref": "#/components/responses/EntityTooLarge" },
+          "415": { "$ref": "#/components/responses/UnsupportedMedia" },
+          "429": { "description": "Слишком много одновременных запросов (too_many_attempts)", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } } } },
+          "500": { "$ref": "#/components/responses/InternalError" },
+          "503": { "$ref": "#/components/responses/Timeout" }
+        }
+      }
+    },
     "/accounts": {
       "post": {
         "tags": ["Сессия"],

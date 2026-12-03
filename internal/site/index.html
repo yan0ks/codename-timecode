@@ -91,8 +91,13 @@
       </div>
       <label>Логин <input name="login" autocomplete="username" required></label>
       <label>Пароль <input name="password" type="password" autocomplete="current-password" required></label>
+      <div class="dialog-copy" id="registration-help" hidden>
+        <p>Логин от 3 до 32 символов. Можно использовать строчные латинские буквы, цифры, точку, дефис и подчёркивание. Начни с буквы или цифры.</p>
+        <p>Пароль от 12 до 128 символов. Нужны заглавная и строчная латинские буквы, цифра и спецсимвол. Используй знаки стандартной клавиатуры без пробелов.</p>
+      </div>
       <p class="message" id="login-error" role="alert" hidden></p>
-      <button class="button primary wide" type="submit">Войти</button>
+      <button class="button primary wide" id="login-submit" type="submit">Войти</button>
+      <a class="login-switch" id="login-switch" href="#register">Зарегистрироваться</a>
     </form>
   </dialog>
 
