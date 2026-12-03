@@ -24,10 +24,21 @@ const (
 
 type Principal = entity.Principal
 
+var errCredentialsChanged = errors.New("account credentials changed")
+
 type account struct {
 	user Principal
-	salt [16]byte
-	hash []byte
+	passwordDigest
+}
+
+type passwordDigest struct {
+	Salt [16]byte `json:"salt"`
+	Hash []byte   `json:"hash"`
+}
+
+type demoLogin struct {
+	role     string
+	password string
 }
 
 type session struct {
@@ -43,66 +54,73 @@ type Service struct {
 }
 
 func New(path, viewerPassword, editorPassword string, secureCookies bool) (*Service, error) {
-	accounts, err := demoAccounts(viewerPassword, editorPassword)
+	logins, err := demoLogins(viewerPassword, editorPassword)
 	if err != nil {
 		return nil, err
 	}
-	sessions, err := loadSessions(path)
+	repo, err := openJSONRepository(path, logins)
 	if err != nil {
 		return nil, err
 	}
-	return newService(&jsonRepository{path: path, accounts: accounts, sessions: sessions}, secureCookies), nil
+	return newService(repo, secureCookies), nil
 }
 
 func newService(repo repository, secureCookies bool) *Service {
 	return &Service{repo: repo, now: time.Now, secureCookies: secureCookies, loginSlots: make(chan struct{}, 4)}
 }
 
-func demoAccounts(viewerPassword, editorPassword string) (map[string]account, error) {
+func demoLogins(viewerPassword, editorPassword string) ([]demoLogin, error) {
 	if viewerPassword == editorPassword {
 		return nil, errors.New("задайте разные пароли для зрителя и редактора")
 	}
-	accounts := make(map[string]account, 2)
-	for role, password := range map[string]string{RoleViewer: viewerPassword, RoleEditor: editorPassword} {
-		if len(password) < 12 || len(password) > 128 {
-			return nil, fmt.Errorf("пароль %s должен содержать от 12 до 128 байт", role)
+	logins := []demoLogin{{RoleViewer, viewerPassword}, {RoleEditor, editorPassword}}
+	for _, login := range logins {
+		if len(login.password) < 12 || len(login.password) > 128 {
+			return nil, fmt.Errorf("пароль %s должен содержать от 12 до 128 байт", login.role)
 		}
-		entry := account{user: Principal{ID: role, Role: role}}
-		if _, err := rand.Read(entry.salt[:]); err != nil {
-			return nil, err
-		}
-		key, err := pbkdf2.Key(sha256.New, password, entry.salt[:], iterations, 32)
-		if err != nil {
-			return nil, err
-		}
-		entry.hash = key
-		accounts[role] = entry
 	}
-	return accounts, nil
+	return logins, nil
 }
 
-func (s *Service) authenticate(ctx context.Context, login, password string) (Principal, bool, error) {
+func (d passwordDigest) matches(password string) bool {
+	key, err := pbkdf2.Key(sha256.New, password, d.Salt[:], iterations, 32)
+	return err == nil && subtle.ConstantTimeCompare(key, d.Hash) == 1
+}
+
+func (d passwordDigest) refresh(password string) (passwordDigest, bool, error) {
+	if len(d.Hash) > 0 && d.matches(password) {
+		return d, false, nil
+	}
+	var next passwordDigest
+	if _, err := rand.Read(next.Salt[:]); err != nil {
+		return passwordDigest{}, false, err
+	}
+	hash, err := pbkdf2.Key(sha256.New, password, next.Salt[:], iterations, 32)
+	next.Hash = hash
+	return next, true, err
+}
+
+func (s *Service) authenticate(ctx context.Context, login, password string) (account, bool, error) {
 	if len(password) > 128 || strings.ContainsRune(login, 0) {
-		return Principal{}, false, nil
+		return account{}, false, nil
 	}
 	entry, exists, err := s.repo.account(ctx, login)
 	if err != nil {
-		return Principal{}, false, err
+		return account{}, false, err
 	}
 	if !exists {
 		entry, _, err = s.repo.account(ctx, RoleViewer)
 		if err != nil {
-			return Principal{}, false, err
+			return account{}, false, err
 		}
 	}
-	key, err := pbkdf2.Key(sha256.New, password, entry.salt[:], iterations, 32)
-	if err != nil || subtle.ConstantTimeCompare(key, entry.hash) != 1 || !exists {
-		return Principal{}, false, nil
+	if !entry.matches(password) || !exists {
+		return account{}, false, nil
 	}
-	return entry.user, true, nil
+	return entry, true, nil
 }
 
-func (s *Service) issue(ctx context.Context, user Principal, oldToken string) (string, time.Time, error) {
+func (s *Service) issue(ctx context.Context, entry account, oldToken string) (string, time.Time, error) {
 	var raw [32]byte
 	if _, err := rand.Read(raw[:]); err != nil {
 		return "", time.Time{}, err
@@ -110,8 +128,8 @@ func (s *Service) issue(ctx context.Context, user Principal, oldToken string) (s
 	token := hex.EncodeToString(raw[:])
 	now := s.now()
 	expires := now.Add(sessionTTL)
-	active := session{UserID: user.ID, ExpiresAt: expires}
-	if err := s.repo.replace(ctx, sessionKey(oldToken), sessionKey(token), active, now); err != nil {
+	active := session{UserID: entry.user.ID, ExpiresAt: expires}
+	if err := s.repo.replace(ctx, sessionKey(oldToken), sessionKey(token), active, now, entry.Hash); err != nil {
 		return "", time.Time{}, err
 	}
 	return token, expires, nil

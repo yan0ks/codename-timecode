@@ -2,6 +2,7 @@ package auth
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/url"
 	"strings"
@@ -58,7 +59,7 @@ func (s *Service) login(w http.ResponseWriter, r *http.Request) {
 		webapi.Error(w, http.StatusTooManyRequests, "too_many_attempts", "Слишком много попыток входа")
 		return
 	}
-	user, valid, err := s.authenticate(r.Context(), credentials.Login, credentials.Password)
+	entry, valid, err := s.authenticate(r.Context(), credentials.Login, credentials.Password)
 	if err != nil {
 		webapi.InternalError(w, r, err)
 		return
@@ -67,13 +68,17 @@ func (s *Service) login(w http.ResponseWriter, r *http.Request) {
 		webapi.Error(w, http.StatusUnauthorized, "invalid_credentials", "Неверный логин или пароль")
 		return
 	}
-	token, expires, err := s.issue(r.Context(), user, sessionToken(r))
+	token, expires, err := s.issue(r.Context(), entry, sessionToken(r))
 	if err != nil {
+		if errors.Is(err, errCredentialsChanged) {
+			webapi.Error(w, http.StatusUnauthorized, "invalid_credentials", "Неверный логин или пароль")
+			return
+		}
 		webapi.InternalError(w, r, err)
 		return
 	}
 	http.SetCookie(w, s.cookie(r, token, expires, int(sessionTTL.Seconds())))
-	webapi.JSON(w, http.StatusOK, user)
+	webapi.JSON(w, http.StatusOK, entry.user)
 }
 
 func (s *Service) me(w http.ResponseWriter, r *http.Request) {

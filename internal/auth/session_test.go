@@ -9,8 +9,6 @@ import (
 	"path/filepath"
 	"testing"
 	"time"
-
-	"github.com/yan0ks/codename-timecode/internal/entity"
 )
 
 func TestSessionStorageAndRevocation(t *testing.T) {
@@ -22,8 +20,11 @@ func TestSessionStorageAndRevocation(t *testing.T) {
 	}
 	now := time.Unix(1700000000, 0)
 	service.now = func() time.Time { return now }
-	user := entity.Principal{ID: entity.RoleEditor, Role: entity.RoleEditor}
-	token, expires, err := service.issue(ctx, user, "")
+	editor, _, err := service.repo.account(ctx, RoleEditor)
+	if err != nil {
+		t.Fatal(err)
+	}
+	token, expires, err := service.issue(ctx, editor, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -40,7 +41,7 @@ func TestSessionStorageAndRevocation(t *testing.T) {
 	}
 	sum := sha256.Sum256([]byte(token))
 	key := hex.EncodeToString(sum[:])
-	if entry, ok := stored[key]; !ok || entry.UserID != user.ID || !entry.ExpiresAt.Equal(expires) || !expires.Equal(now.Add(12*time.Hour)) {
+	if entry, ok := stored[key]; !ok || entry.UserID != editor.user.ID || !entry.ExpiresAt.Equal(expires) || !expires.Equal(now.Add(12*time.Hour)) {
 		t.Fatal("session has incorrect expiry or was not stored")
 	}
 	if err := service.revoke(ctx, token); err != nil {
@@ -49,7 +50,7 @@ func TestSessionStorageAndRevocation(t *testing.T) {
 	if _, ok, err := service.lookup(ctx, token); ok || err != nil {
 		t.Fatalf("revoked session: active=%v err=%v", ok, err)
 	}
-	token, expires, err = service.issue(ctx, user, "")
+	token, expires, err = service.issue(ctx, editor, "")
 	if err != nil {
 		t.Fatal(err)
 	}
