@@ -131,8 +131,8 @@ func (c credentials) syncConfigured(password string) (credentials, bool, error) 
 	return credentials{passwordDigest: next, Version: c.Version + 1}, true, err
 }
 
-func (c credentials) withPassword(next passwordDigest) credentials {
-	if c.Configured == nil {
+func (c credentials) withPassword(next passwordDigest, preserveConfigured bool) credentials {
+	if preserveConfigured && c.Configured == nil {
 		configured := c.passwordDigest
 		c.Configured = &configured
 	}
