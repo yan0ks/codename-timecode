@@ -36,6 +36,7 @@ let activeRefresh;
 let updatingPage = false;
 let noticeTimer;
 let queuedSeek = null;
+let playbackEnd = null;
 
 async function request(path, method = "GET", payload, rawFile = false) {
   const options = {method, credentials: "same-origin", signal: AbortSignal.timeout(rawFile ? 190000 : 12000)};
@@ -77,27 +78,33 @@ function showFormError(id, message = "") {
 
 function setUser(user) {
   refreshVersion++;
-  if (state.user?.id !== user?.id || state.user?.role !== user?.role) {
+  if (state.user?.id !== user?.id || state.user?.role !== user?.role ||
+      state.user?.personal_account !== user?.personal_account) {
     state.lists.mine = [];
     state.lists.pending = [];
     state.view = "published";
     if (submitDialog.open) submitDialog.close();
     if (withdrawDialog.open) withdrawDialog.close();
+    resetBookmarkContext();
+    if (accountDialog.open) accountDialog.close();
+    clearAccountDialog();
   }
   state.user = user;
-  byId("identity").textContent = user?.role === "editor" ? "Редактор" : "Зритель";
+  byId("identity").textContent = user?.role === "editor" ? "Редактор" : user?.personal_account ? "Ученик" : "Зритель";
   byId("identity").hidden = !user;
   byId("login-open").hidden = Boolean(user);
   byId("password-open").hidden = !user?.password_change_enabled;
   if (!user?.password_change_enabled && passwordDialog.open) passwordDialog.close();
   byId("logout").hidden = !user;
   byId("upload-open").hidden = user?.role !== "editor";
+  byId("account-open").hidden = user?.role !== "editor";
   if (user?.role !== "editor" && uploadDialog.open && !uploadAction.disabled) uploadDialog.close();
   byId("pending-count").textContent = state.lists.pending.length;
   for (const tab of tabs) {
     tab.hidden = (tab.dataset.view === "mine" && !user) ||
       (tab.dataset.view === "pending" && user?.role !== "editor");
   }
+  renderTimeline();
   renderList();
 }
 
@@ -111,6 +118,7 @@ async function syncUser() {
   }
   if (previous !== state.user ||
     (previous?.id === user?.id && previous?.role === user?.role &&
+      previous?.personal_account === user?.personal_account &&
       previous?.password_change_enabled === user?.password_change_enabled)) return false;
   setUser(user);
   return true;
@@ -119,6 +127,7 @@ async function syncUser() {
 function seek(seconds, id = null, updateURL = true) {
   if (!state.meta || !Number.isInteger(seconds) || seconds < 0 || seconds >= state.meta.duration_seconds) return;
   state.selected = id;
+  playbackEnd = null;
   queuedSeek = seconds;
   if (video.readyState >= 1) {
     video.currentTime = seconds;
@@ -140,6 +149,12 @@ function updateSelection() {
 }
 
 function renderClock() {
+  if (playbackEnd !== null && video.currentTime >= playbackEnd) {
+    const end = playbackEnd;
+    playbackEnd = null;
+    video.pause();
+    video.currentTime = end;
+  }
   const total = state.meta?.duration_seconds || 1;
   byId("playhead-time").textContent = timecode(video.currentTime);
   byId("playhead").style.setProperty("--position", Math.min(100, 100 * video.currentTime / total) + "%");
@@ -147,7 +162,12 @@ function renderClock() {
 
 function renderTimeline() {
   const segments = byId("timeline-segments");
+  if (activeMode === "bookmarks") {
+    renderBookmarkTimeline(segments);
+    return;
+  }
   segments.replaceChildren();
+  if (!state.meta) return;
   const total = state.meta.duration_seconds;
   for (const item of state.lists.published) {
     const segment = document.createElement("button");
@@ -174,6 +194,11 @@ function button(label, classes, action) {
 }
 
 function renderList() {
+  renderMode();
+  if (activeMode === "bookmarks") {
+    renderBookmarkList();
+    return;
+  }
   for (const tab of tabs) tab.setAttribute("aria-pressed", String(tab.dataset.view === state.view));
   const list = byId("fragment-list");
   const isPublished = state.view === "published";
@@ -234,14 +259,20 @@ function renderList() {
   updateSelection();
 }
 
-async function copyLink(seconds) {
+function timeLink(seconds) {
   const link = new URL(window.location.href);
   link.searchParams.set("t", String(seconds));
+  link.hash = "";
+  return link.href;
+}
+
+async function copyLink(seconds) {
+  const link = timeLink(seconds);
   try {
-    await navigator.clipboard.writeText(link.href);
+    await navigator.clipboard.writeText(link);
     showMessage("Ссылка на " + timecode(seconds) + " скопирована.");
   } catch {
-    showMessage(link.href);
+    showMessage(link);
   }
 }
 
@@ -273,7 +304,8 @@ async function refresh(retry = true) {
 }
 
 async function refreshQuietly(force = false) {
-  if (!state.meta || (activeRefresh && !force)) return;
+  const bookmarks = refreshBookmarks(force);
+  if (!state.meta || (activeRefresh && !force)) return bookmarks;
   const current = refresh();
   activeRefresh = current;
   try {
@@ -283,6 +315,7 @@ async function refreshQuietly(force = false) {
   } finally {
     if (activeRefresh === current) activeRefresh = null;
   }
+  await bookmarks;
 }
 
 async function review(id, decision) {
@@ -350,10 +383,18 @@ byId("logout").addEventListener("click", async () => {
     showMessage(error.message, true);
   }
 });
-byId("submit-open").addEventListener("click", () => openFragmentForm());
+byId("submit-open").addEventListener("click", () => {
+  if (activeMode === "fragments") openFragmentForm();
+  else if (sharedBookmark) switchTimelineMode("bookmarks");
+  else if (personalBookmarks()) openBookmarkForm("edit");
+  else openLogin();
+});
 videoSelect.addEventListener("change", () => {
   const selected = state.videos.find((item) => item.id === videoSelect.value);
-  if (selected) selectVideo(selected);
+  if (selected) {
+    leaveSharedBookmark();
+    selectVideo(selected);
+  }
 });
 byId("upload-open").addEventListener("click", () => {
   uploadForm.reset();
@@ -440,6 +481,7 @@ uploadForm.addEventListener("submit", async (event) => {
     catalogVersion++;
     renderVideos([...state.videos.filter((item) => item.id !== uploaded.id), uploaded]);
     uploadDialog.close();
+    leaveSharedBookmark();
     selectVideo(uploaded);
     showMessage("Видео добавлено в каталог.");
   } catch (error) {
@@ -530,7 +572,8 @@ function selectVideo(selected, initial = false) {
   if (state.meta?.id === selected.id) return;
   refreshVersion++;
   state.meta = selected;
-  state.selected = queuedSeek = null;
+  state.selected = queuedSeek = playbackEnd = null;
+  resetBookmarkContext();
   state.lists = {published: [], mine: [], pending: []};
   byId("fragment-search").value = "";
   byId("pending-count").textContent = 0;
@@ -590,5 +633,6 @@ document.addEventListener("visibilitychange", () => {
 setInterval(() => {
   if (document.visibilityState === "visible") updatePage();
 }, 5000);
+initializeBookmarks();
 renderList();
 updatePage();

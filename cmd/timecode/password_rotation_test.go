@@ -27,7 +27,7 @@ func TestPasswordChangeRevokesOnlyThatAccountsSessions(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				return newMux("", "", catalog, sessions)
+				return newMux("", "", catalog, sessions, nil)
 			}
 			first := open("editor-test-password")
 			editor, otherEditor := logIn(t, first, "editor"), logIn(t, first, "editor")
@@ -74,7 +74,7 @@ func TestSelfServicePasswordChange(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				return newMux("", "", catalog, sessions)
+				return newMux("", "", catalog, sessions, nil)
 			}
 			app := open(oldPassword)
 			editor, otherEditor := logIn(t, app, "editor"), logIn(t, app, "editor")

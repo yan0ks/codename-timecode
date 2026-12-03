@@ -14,6 +14,8 @@ type postgresRepository struct {
 }
 
 const insertSessionSQL = `INSERT INTO sessions (token_hash, user_id, expires_at) VALUES ($1, $2, $3)`
+const insertPersonalAccountSQL = `INSERT INTO users (id, login, role, password_salt, password_hash)
+	VALUES ($1, $1, $2, $3, $4) ON CONFLICT DO NOTHING`
 
 func NewPostgres(ctx context.Context, db *sql.DB, legacyPath, viewerPassword, editorPassword string, secureCookies bool) (*Service, error) {
 	logins, err := demoLogins(viewerPassword, editorPassword)
@@ -87,6 +89,15 @@ func NewPostgres(ctx context.Context, db *sql.DB, legacyPath, viewerPassword, ed
 		if !empty {
 			return nil
 		}
+		for login, stored := range legacy {
+			if !validPersonalLogin(login) {
+				continue
+			}
+			if _, err := tx.ExecContext(ctx, insertPersonalAccountSQL, login, RoleViewer, stored.Salt[:], stored.Hash); err != nil {
+				return err
+			}
+			importVersions[login] = stored.Version
+		}
 		return importPostgresSessions(ctx, tx, legacyPath, importVersions)
 	})
 	if err != nil {
@@ -125,6 +136,18 @@ func (r *postgresRepository) account(ctx context.Context, login string) (account
 	}
 	copy(entry.Salt[:], salt)
 	return entry, true, nil
+}
+
+func (r *postgresRepository) createAccount(ctx context.Context, entry account) error {
+	result, err := r.db.ExecContext(ctx, insertPersonalAccountSQL, entry.user.ID, entry.user.Role, entry.Salt[:], entry.Hash)
+	if err != nil {
+		return err
+	}
+	inserted, err := result.RowsAffected()
+	if err == nil && inserted == 0 {
+		return errAccountExists
+	}
+	return err
 }
 
 func (r *postgresRepository) principal(ctx context.Context, key string, now time.Time) (Principal, bool, error) {
@@ -175,13 +198,13 @@ func (r *postgresRepository) changePassword(ctx context.Context, expected accoun
 	defer tx.Rollback()
 	var id string
 	err = tx.QueryRowContext(ctx, `UPDATE users SET
-		configured_password_salt = COALESCE(configured_password_salt, password_salt),
-		configured_password_hash = COALESCE(configured_password_hash, password_hash),
+		configured_password_salt = CASE WHEN $7 THEN COALESCE(configured_password_salt, password_salt) ELSE NULL END,
+		configured_password_hash = CASE WHEN $7 THEN COALESCE(configured_password_hash, password_hash) ELSE NULL END,
 		password_salt = $1, password_hash = $2
 		WHERE id = $3 AND password_hash = $4 AND EXISTS (
 			SELECT 1 FROM sessions WHERE token_hash = $5 AND user_id = $3 AND expires_at > $6
 		)
-		RETURNING id`, digest.Salt[:], digest.Hash, expected.user.ID, expected.Hash, key, now).Scan(&id)
+		RETURNING id`, digest.Salt[:], digest.Hash, expected.user.ID, expected.Hash, key, now, !IsPersonal(expected.user)).Scan(&id)
 	if errors.Is(err, sql.ErrNoRows) {
 		return errCredentialsChanged
 	}

@@ -18,6 +18,7 @@ type principalKey struct{}
 type principalResponse struct {
 	Principal
 	PasswordChangeEnabled bool `json:"password_change_enabled,omitempty"`
+	PersonalAccount       bool `json:"personal_account,omitempty"`
 }
 
 func CurrentUser(ctx context.Context) (Principal, bool) {
@@ -30,6 +31,7 @@ func (s *Service) RegisterRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /me", s.me)
 	mux.HandleFunc("PUT /me/password", s.updatePassword)
 	mux.HandleFunc("POST /logout", s.logout)
+	mux.HandleFunc("POST /accounts", s.createAccount)
 }
 
 func (s *Service) Middleware(next http.Handler) http.Handler {
@@ -97,7 +99,13 @@ func (s *Service) me(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Service) writePrincipal(w http.ResponseWriter, user Principal) {
-	webapi.JSON(w, http.StatusOK, principalResponse{Principal: user, PasswordChangeEnabled: s.passwordChangeEnabled})
+	webapi.JSON(w, http.StatusOK, principalResponse{
+		Principal: user, PasswordChangeEnabled: s.canChangePassword(user), PersonalAccount: IsPersonal(user),
+	})
+}
+
+func (s *Service) canChangePassword(user Principal) bool {
+	return s.passwordChangeEnabled || IsPersonal(user)
 }
 
 func (s *Service) updatePassword(w http.ResponseWriter, r *http.Request) {
@@ -106,7 +114,7 @@ func (s *Service) updatePassword(w http.ResponseWriter, r *http.Request) {
 		webapi.Error(w, http.StatusUnauthorized, "login_required", "Войдите в аккаунт")
 		return
 	}
-	if !s.passwordChangeEnabled {
+	if !s.canChangePassword(user) {
 		webapi.Error(w, http.StatusForbidden, "password_change_disabled", "Смена пароля отключена на этом сервере")
 		return
 	}

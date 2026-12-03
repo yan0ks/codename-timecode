@@ -14,6 +14,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/yan0ks/codename-timecode/internal/annotations"
 	"github.com/yan0ks/codename-timecode/internal/auth"
 	"github.com/yan0ks/codename-timecode/internal/fragments"
 	"github.com/yan0ks/codename-timecode/internal/storage"
@@ -57,10 +58,14 @@ func run(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("open accounts and sessions: %w", err)
 	}
+	bookmarks, err := openBookmarks(db, filepath.Join(dataDir, "bookmarks.json"), catalog)
+	if err != nil {
+		return fmt.Errorf("open bookmarks: %w", err)
+	}
 	cancelStartup()
 	server := &http.Server{
 		Addr:              env("TIMECODE_ADDR", "localhost:8080"),
-		Handler:           newMux(os.Getenv("TIMECODE_VIDEO_FILE"), videoDir, catalog, sessions),
+		Handler:           newMux(os.Getenv("TIMECODE_VIDEO_FILE"), videoDir, catalog, sessions, bookmarks),
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       15 * time.Second,
 		WriteTimeout:      60 * time.Second,
@@ -80,6 +85,13 @@ func openDemoCatalog(ctx context.Context, db *sql.DB, path string) (*fragments.C
 		return newPostgresDemoCatalog(ctx, db, path)
 	}
 	return newDemoCatalog(path)
+}
+
+func openBookmarks(db *sql.DB, path string, catalog *fragments.Catalog) (*annotations.Service, error) {
+	if db != nil {
+		return annotations.NewPostgres(db, catalog), nil
+	}
+	return annotations.NewJSON(path, catalog)
 }
 
 func openAuth(ctx context.Context, db *sql.DB, path, viewerPassword, editorPassword string, secureCookies bool) (*auth.Service, error) {
