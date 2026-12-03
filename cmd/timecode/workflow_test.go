@@ -191,7 +191,7 @@ func testApp(t *testing.T, dataFile string) http.Handler {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return newMux("", videoDir, catalog, sessions)
+	return newMux("", videoDir, catalog, sessions, nil)
 }
 
 func logIn(t *testing.T, app http.Handler, role string) *http.Cookie {

@@ -102,7 +102,7 @@ func TestPostgresConcurrentModeration(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		app := newMux("", "", entry.catalog, sessions)
+		app := newMux("", "", entry.catalog, sessions, nil)
 		cookie := logIn(t, app, editor.ID)
 		go func(app http.Handler, path string, cookie *http.Cookie) {
 			<-start
@@ -141,7 +141,7 @@ func TestPostgresSessionAcrossInstances(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	legacyCookie := logIn(t, newMux("", "", catalog, legacy), "editor")
+	legacyCookie := logIn(t, newMux("", "", catalog, legacy, nil), "editor")
 	firstDB := postgresTestDB(t, dsn)
 	first, err := auth.NewPostgres(ctx, firstDB, path, "viewer-test-password", "editor-test-password", false)
 	if err != nil {
@@ -152,7 +152,7 @@ func TestPostgresSessionAcrossInstances(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	appA, appB := newMux("", "", catalog, first), newMux("", "", catalog, second)
+	appA, appB := newMux("", "", catalog, first, nil), newMux("", "", catalog, second, nil)
 	assertStatus(t, request(appB, "GET", "/me", "", legacyCookie), 200)
 	cookie := logIn(t, appA, "editor")
 	me := request(appB, "GET", "/me", "", cookie)
@@ -190,6 +190,6 @@ func TestPostgresVideoUpload(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		return newMux("", videoDir, catalog, sessions)
+		return newMux("", videoDir, catalog, sessions, nil)
 	})
 }

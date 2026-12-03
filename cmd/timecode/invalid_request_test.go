@@ -49,7 +49,7 @@ func TestInvalidAPIInputs(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		check(t, newMux("", t.TempDir(), catalog, sessions))
+		check(t, newMux("", t.TempDir(), catalog, sessions, nil))
 	})
 }
 

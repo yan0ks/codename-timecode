@@ -9,8 +9,10 @@ import (
 	"mime"
 	"net/http"
 	"os"
+	"strings"
 	"time"
 
+	"github.com/yan0ks/codename-timecode/internal/annotations"
 	"github.com/yan0ks/codename-timecode/internal/apidocs"
 	"github.com/yan0ks/codename-timecode/internal/auth"
 	"github.com/yan0ks/codename-timecode/internal/fragments"
@@ -55,18 +57,34 @@ func demoCatalogData() ([]fragments.Video, []fragments.Fragment) {
 	}
 }
 
-func newMux(videoFile, videoDir string, catalog *fragments.Catalog, sessions *auth.Service) http.Handler {
+func newMux(videoFile, videoDir string, catalog *fragments.Catalog, sessions *auth.Service, bookmarks *annotations.Service) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /health", health)
 	fragments.RegisterRoutes(mux, catalog)
 	sessions.RegisterRoutes(mux)
+	if bookmarks != nil {
+		bookmarks.RegisterRoutes(mux)
+	}
 	site.RegisterRoutes(mux)
 	apidocs.RegisterRoutes(mux)
 	files := playback.VideoFileStore{VideoID: demoVideoID, Path: videoFile, Dir: videoDir}
 	media := mediaHandler{playback: playback.New(catalog, files)}
 	mux.HandleFunc("GET /videos/{id}/media", media.streamVideo)
 	mux.HandleFunc("POST /videos", media.uploadVideo)
-	handler := webapi.WithRequestID(sessions.Middleware(webapi.WithRoutingErrors(mux)))
+	routes := webapi.WithRoutingErrors(mux)
+	privateRoutes := sessions.Middleware(routes)
+	handler := webapi.WithRequestID(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if bookmarks != nil && strings.HasPrefix(r.URL.Path, "/shared-bookmarks/") {
+			lookup := *r
+			lookup.Method = http.MethodGet
+			_, pattern := mux.Handler(&lookup)
+			if pattern == "GET /shared-bookmarks/{token}" {
+				routes.ServeHTTP(w, r)
+				return
+			}
+		}
+		privateRoutes.ServeHTTP(w, r)
+	}))
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("Referrer-Policy", "same-origin")

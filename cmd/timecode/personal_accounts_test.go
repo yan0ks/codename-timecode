@@ -28,7 +28,7 @@ func TestPersonalAccountLifecycle(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				return newMux("", "", catalog, sessions)
+				return newMux("", "", catalog, sessions, nil)
 			}
 			app := open()
 			editor, viewer := logIn(t, app, "editor"), logIn(t, app, "viewer")

@@ -124,7 +124,7 @@ func TestDemoMediaRequiresCatalogVideo(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	rec := request(newMux(path, "", catalog, sessions), http.MethodGet, "/videos/1/media", "", nil)
+	rec := request(newMux(path, "", catalog, sessions, nil), http.MethodGet, "/videos/1/media", "", nil)
 	if rec.Code != http.StatusNotFound || !strings.Contains(rec.Body.String(), `"video_not_found"`) {
 		t.Fatalf("response = %d %q, want video_not_found", rec.Code, rec.Body.String())
 	}
@@ -140,5 +140,5 @@ func mediaTestApp(t *testing.T, path string) http.Handler {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return newMux(path, "", catalog, sessions)
+	return newMux(path, "", catalog, sessions, nil)
 }
